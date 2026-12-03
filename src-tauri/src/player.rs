@@ -94,10 +94,11 @@ impl MpvEngine {
             .arg("--audio-display=no")
             .arg("--ytdl=no")
             .arg("--cache=yes")
-            .arg("--cache-secs=10")
-            .arg("--demuxer-readahead-secs=5")
-            .arg("--demuxer-max-bytes=32M")
-            .arg("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=2")
+            .arg("--cache-secs=30")
+            .arg("--demuxer-readahead-secs=15")
+            .arg("--demuxer-max-bytes=64M")
+            .arg("--network-timeout=30")
+            .arg("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_at_eof=1,reconnect_delay_max=3")
             .arg(format!("--input-ipc-server={ipc_target}"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -240,7 +241,10 @@ impl MpvEngine {
                                         }
                                     }
                                     "end-file"
-                                        if val.get("reason").and_then(|v| v.as_str()) == Some("eof") =>
+                                        if matches!(
+                                            val.get("reason").and_then(|v| v.as_str()),
+                                            Some("eof" | "error")
+                                        ) =>
                                     {
                                         let _ = event_tx.send(PlayerEvent::TrackEnded);
                                     }

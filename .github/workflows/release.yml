@@ -79,7 +79,17 @@ jobs:
           projectPath: src-tauri
           tagName: v__VERSION__
           releaseName: "ScoutDeck v__VERSION__"
-          releaseBody: "Киберпанк-дека для VK Музыки и YouTube Music (Linux & Windows)."
+          releaseBody: |
+            Киберпанк-дека для VK Музыки и YouTube Music (Linux & Windows).
+
+            ### Что нового (v2.0.0 → v2.0.10)
+            - **v2.0.10:** Мини-плеер (`⊡`), фоновые эффекты (орбы, сетка, аврора), автозапуск (Windows/Linux), честный 1:1 микс VK + YT, стабильный реконнект `mpv` на Windows, адаптивный эквалайзер и фиксы тем `Minimal Zen` / `Retro CRT`.
+            - **v2.0.9:** Починено OTA-обновление на Windows (`\\?\`) и Linux (`xdg-open`), уплотнён интерфейс мини-режима.
+            - **v2.0.8:** Гарантированное завершение `mpv` при выходе/удалении приложения.
+            - **v2.0.7:** Вход в VK по QR-коду (в изолированной сессии) и тихое OTA-обновление в 1 клик.
+            - **v2.0.5:** Адаптивная минимальная ширина окна (`1080×640`), перенос кнопок тем в Настройках.
+            - **v2.0.1:** Встроенные OTA-обновления через GitHub Releases.
+            - **v2.0.0:** Первый публичный релиз ScoutDeck (Windows-установщик «всё включено» с `mpv`, `yt-dlp`, `ffmpeg`).
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

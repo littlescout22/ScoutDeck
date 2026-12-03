@@ -121,10 +121,12 @@ function esc(str) {
 
 let lastRenderedTrackId = null;
 
-function applyTheme(theme, accent, gameMode) {
+function applyTheme(theme, accent, gameMode, bgEffect) {
   const safeTheme = theme === 'liquid-glass' ? 'retro' : (theme || 'obsidian');
   document.documentElement.setAttribute('data-theme', safeTheme);
   document.documentElement.setAttribute('data-game-mode', gameMode ? 'true' : 'false');
+  const safeBg = bgEffect || appConfig?.bg_effect || 'orbs';
+  document.documentElement.setAttribute('data-bg', safeBg);
   if (accent) {
     document.documentElement.style.setProperty('--accent', accent);
   } else {
@@ -712,19 +714,34 @@ async function renderHome(force = false) {
   });
 
   document.getElementById('w-play-mix')?.addEventListener('click', async () => {
-    const pool = sampleShuffled([
-      ...sampleShuffled(homeCache.vk_my || [], 25),
-      ...sampleShuffled(homeCache.yt_liked || [], 20),
-      ...sampleShuffled(homeCache.vk_recs || [], 15),
-      ...sampleShuffled(homeCache.yt_charts || [], 10)
-    ]);
+    const vkPool = sampleShuffled([
+      ...(homeCache.vk_my || []),
+      ...(homeCache.vk_recs || [])
+    ], 35);
+    const ytPool = sampleShuffled([
+      ...(homeCache.yt_liked || []),
+      ...(homeCache.yt_charts || [])
+    ], 35);
+    // Interleave VK and YT tracks 1:1 and deduplicate
+    const seen = new Set();
+    const pool = [];
+    const maxLen = Math.max(vkPool.length, ytPool.length);
+    for (let i = 0; i < maxLen; i++) {
+      for (const list of [vkPool, ytPool]) {
+        const t = list[i];
+        if (t && !seen.has(t.id)) {
+          seen.add(t.id);
+          pool.push(t);
+        }
+      }
+    }
     const finalPool = pool.length > 0 ? pool : sampleShuffled(offlineTracks || []);
     if (finalPool.length === 0) {
       showToast('Нет доступных треков для микса');
       return;
     }
     await invoke('play_queue', { tracks: finalPool, startIndex: 0 });
-    showToast(pool.length > 0 ? 'Волна запущена!' : 'Запущен оффлайн-микс!');
+    showToast(pool.length > 0 ? 'Смешанная волна VK + YT запущена!' : 'Запущен оффлайн-микс!');
   });
 
   contentEl.querySelectorAll('[data-sleep]').forEach((btn) => {
@@ -1131,6 +1148,7 @@ async function renderSettings() {
   let selectedTheme = appConfig.theme === 'liquid-glass' ? 'retro' : (appConfig.theme || 'obsidian');
   let selectedAccent = appConfig.accent_color || '#e5a95c';
   let selectedDeckVisual = appConfig.deck_visual || 'vinyl';
+  let selectedBgEffect = appConfig.bg_effect || 'orbs';
   let ytMode = appConfig.proxies.yt.mode || 'system';
   let vkMode = appConfig.proxies.vk.mode || 'direct';
 
@@ -1166,6 +1184,15 @@ async function renderSettings() {
           <div class="seg-control" id="deck-visual-seg">
             <button type="button" class="seg-btn ${selectedDeckVisual === 'vinyl' ? 'active' : ''}" data-vis="vinyl">Винил</button>
             <button type="button" class="seg-btn ${selectedDeckVisual === 'equalizer' ? 'active' : ''}" data-vis="equalizer">Спектр-эквалайзер</button>
+          </div>
+        </div>
+        <div class="proxy-row">
+          <label>Фон и эффекты</label>
+          <div class="seg-control" id="bg-effect-seg" style="flex-wrap:wrap;">
+            <button type="button" class="seg-btn ${selectedBgEffect === 'orbs' ? 'active' : ''}" data-bg="orbs">Обложка + орбы</button>
+            <button type="button" class="seg-btn ${selectedBgEffect === 'grid' ? 'active' : ''}" data-bg="grid">Неоновая сетка</button>
+            <button type="button" class="seg-btn ${selectedBgEffect === 'aurora' ? 'active' : ''}" data-bg="aurora">Аврора</button>
+            <button type="button" class="seg-btn ${selectedBgEffect === 'clean' ? 'active' : ''}" data-bg="clean">Чистый тёмный</button>
           </div>
         </div>
         <div class="proxy-row" style="margin-bottom:0;">
@@ -1256,6 +1283,10 @@ async function renderSettings() {
             <input id="cfg-tray" type="checkbox" ${appConfig.minimize_to_tray ? 'checked' : ''} />
             <span>Прятать в системный трей при закрытии вместо kill -9</span>
           </label>
+          <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
+            <input id="cfg-autostart" type="checkbox" ${appConfig.autostart ? 'checked' : ''} />
+            <span>Автозапуск при старте системы (Windows / Linux)</span>
+          </label>
           <div style="padding-top:4px;">
             <button id="btn-clear-cache" type="button" class="secondary-btn">Сбросить кэш ссылок YouTube</button>
           </div>
@@ -1320,6 +1351,7 @@ async function renderSettings() {
       theme: selectedTheme,
       accent_color: selectedAccent,
       deck_visual: selectedDeckVisual,
+      bg_effect: selectedBgEffect,
       game_mode: gm,
       global_hotkeys: document.getElementById('cfg-hotkeys')?.checked ?? false,
       spin_vinyl: document.getElementById('cfg-spin')?.checked ?? true,
@@ -1331,13 +1363,33 @@ async function renderSettings() {
         yt: { mode: ytMode, url: ytUrlInput.value.trim() },
         vk: { mode: vkMode, url: vkUrlInput.value.trim() }
       },
-      minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? false
+      minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? false,
+      autostart: document.getElementById('cfg-autostart')?.checked ?? false
     };
-    applyTheme(selectedTheme, selectedAccent, gm);
+    applyTheme(selectedTheme, selectedAccent, gm, selectedBgEffect);
     await invoke('save_app_config', { newCfg: updated });
     appConfig = updated;
     if (playerSnapshot) applySnapshot(playerSnapshot);
   };
+
+  document.getElementById('cfg-autostart')?.addEventListener('change', async (e) => {
+    try {
+      await invoke('set_autostart', { enable: e.target.checked });
+      appConfig.autostart = e.target.checked;
+      showToast(e.target.checked ? 'Автозапуск включён' : 'Автозапуск отключён');
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast('Ошибка автозапуска: ' + err);
+    }
+  });
+
+  document.querySelectorAll('#bg-effect-seg .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      selectedBgEffect = btn.dataset.bg;
+      document.querySelectorAll('#bg-effect-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+      await persistSettingsNow();
+    });
+  });
 
   document.getElementById('cfg-hotkeys')?.addEventListener('change', async (e) => {
     await invoke('setup_kde_hotkeys', { enable: e.target.checked });
@@ -2009,7 +2061,7 @@ document.querySelectorAll('.deck-mode-btn').forEach((btn) => {
     appConfig.deck_visual = mode;
     vinylDeck?.classList.toggle('visual-equalizer', mode === 'equalizer');
     syncDeckModeButtons();
-    await invoke('save_config', { cfg: appConfig }).catch(() => {});
+    await invoke('save_app_config', { newCfg: appConfig }).catch(() => {});
   });
 });
 
@@ -2049,7 +2101,7 @@ document.addEventListener('click', (e) => {
 async function saveDeckOptionPatch(patch) {
   if (!appConfig) appConfig = await invoke('get_config');
   Object.assign(appConfig, patch);
-  await invoke('save_config', { cfg: appConfig });
+  await invoke('save_app_config', { newCfg: appConfig });
   if (playerSnapshot) applySnapshot(playerSnapshot);
 }
 
@@ -2369,7 +2421,7 @@ document.getElementById('btn-ota-install')?.addEventListener('click', () => {
 // Init
 (async () => {
   appConfig = await invoke('get_config');
-  applyTheme(appConfig.theme, appConfig.accent_color, appConfig.game_mode);
+  applyTheme(appConfig.theme, appConfig.accent_color, appConfig.game_mode, appConfig.bg_effect);
   const snap = await invoke('get_snapshot');
   applySnapshot(snap);
   renderHome();

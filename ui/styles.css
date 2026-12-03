@@ -1792,7 +1792,8 @@ html[data-theme="minimal-zen"] .stage-main {
 }
 html[data-theme="minimal-zen"] .stage-toolbar {
   border-bottom: 1px solid var(--border);
-  padding: 10px 28px;
+  padding: 10px 16px;
+  gap: 10px;
 }
 html[data-theme="minimal-zen"] .content-scroll {
   padding: 16px 28px 24px;
@@ -2493,8 +2494,11 @@ html[data-theme] body.mini-mode .vinyl-deck {
   justify-content: space-between;
   width: 100%;
   max-width: 100%;
-  padding: 18px 18px 16px;
-  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+  padding: 14px 14px 12px;
+  gap: 8px;
 }
 html[data-theme] body.mini-mode .deck-stage {
   width: 100%;
@@ -2530,7 +2534,17 @@ html[data-theme] body.mini-mode .vinyl-spindle {
 }
 html[data-theme] body.mini-mode .deck-meta {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  padding: 0 4px;
   text-align: center;
+}
+html[data-theme] body.mini-mode .deck-meta h2,
+html[data-theme] body.mini-mode .deck-meta p {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 html[data-theme] body.mini-mode .deck-meta h2 {
   font-size: 17px;
@@ -2581,6 +2595,61 @@ html[data-theme] body.mini-mode .vis-bars {
 html[data-theme] body.mini-mode .vis-bar {
   width: 5px;
   height: 58px;
+}
+
+/* Equalizer modal in Mini-Mode / narrow screens */
+@media (max-width: 560px) {
+  .eq-panel {
+    width: calc(100vw - 24px);
+    max-height: 86vh;
+    overflow-y: auto;
+    padding: 14px;
+    border-radius: 18px;
+  }
+}
+html[data-theme] body.mini-mode .eq-panel {
+  width: calc(100vw - 24px);
+  max-height: 86vh;
+  overflow-y: auto;
+  padding: 14px;
+  border-radius: 18px;
+}
+html[data-theme] body.mini-mode .eq-sliders {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 6px;
+  padding: 10px 6px;
+}
+@media (max-width: 560px) {
+  .eq-sliders {
+    grid-template-columns: repeat(5, 1fr);
+    gap: 6px;
+    padding: 10px 6px;
+  }
+}
+
+/* Background / Desktop Effects */
+html[data-bg="clean"] .ambient-cover,
+html[data-bg="clean"] .ambient-orbs {
+  opacity: 0 !important;
+}
+html[data-bg="grid"] .ambient-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image:
+    linear-gradient(to right, color-mix(in srgb, var(--accent) 12%, transparent) 1px, transparent 1px),
+    linear-gradient(to bottom, color-mix(in srgb, var(--accent) 12%, transparent) 1px, transparent 1px);
+  background-size: 36px 36px;
+  mask-image: radial-gradient(circle at center, rgba(0, 0, 0, 0.85), transparent 82%);
+  pointer-events: none;
+}
+html[data-bg="aurora"] .ambient-orbs {
+  background:
+    radial-gradient(circle at 20% 25%, color-mix(in srgb, var(--accent) 32%, transparent), transparent 48%),
+    radial-gradient(circle at 80% 30%, rgba(0, 240, 255, 0.22), transparent 50%),
+    radial-gradient(circle at 50% 80%, rgba(255, 42, 133, 0.22), transparent 52%);
+  filter: blur(55px);
+  opacity: 0.9;
 }
 html[data-theme] body.mini-mode .deck-lyrics-stage {
   position: absolute;

@@ -1568,6 +1568,61 @@ async fn set_mini_mode(mini: bool, window: tauri::WebviewWindow) -> Result<(), S
 }
 
 #[tauri::command]
+async fn set_autostart(enable: bool, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let autostart_dir = dirs::config_dir()
+            .unwrap_or_else(|| std::path::PathBuf::from("~/.config"))
+            .join("autostart");
+        let desktop_file = autostart_dir.join("scoutdeck.desktop");
+        if enable {
+            std::fs::create_dir_all(&autostart_dir).map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let content = format!(
+                "[Desktop Entry]\nType=Application\nName=ScoutDeck\nExec=\"{}\"\nX-GNOME-Autostart-enabled=true\n",
+                exe.display()
+            );
+            std::fs::write(&desktop_file, content).map_err(|e| e.to_string())?;
+        } else {
+            let _ = std::fs::remove_file(&desktop_file);
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let run_key = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        if enable {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let exe_raw = exe.to_string_lossy();
+            let exe_clean = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
+            let val = format!("\"{exe_clean}\"");
+            let status = std::process::Command::new("reg")
+                .args(["add", run_key, "/v", "ScoutDeck", "/t", "REG_SZ", "/d", &val, "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !status.success() {
+                return Err("Не удалось добавить запись в автозагрузку Windows".into());
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", run_key, "/v", "ScoutDeck", "/f"])
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
+    }
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.autostart = enable;
+        let _ = save_config(&cfg);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("vk-auth") {
         let _ = existing.set_focus();
@@ -2271,7 +2326,8 @@ fn main() {
             check_for_update,
             install_update,
             open_external_url,
-            set_mini_mode
+            set_mini_mode,
+            set_autostart
         ])
         .build(tauri::generate_context!())
         .expect("error while building ScoutDeck")

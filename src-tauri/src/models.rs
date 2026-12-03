@@ -143,6 +143,14 @@ pub struct AppConfig {
     pub cache_max_mb: u64,
     pub offline_dir: Option<String>,
     pub custom_yt_playlists: Vec<Playlist>,
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default = "default_bg_effect")]
+    pub bg_effect: String,
+}
+
+fn default_bg_effect() -> String {
+    "orbs".to_string()
 }
 
 impl Default for AppConfig {
@@ -169,6 +177,8 @@ impl Default for AppConfig {
             cache_max_mb: 1024,
             offline_dir: None,
             custom_yt_playlists: Vec::new(),
+            autostart: false,
+            bg_effect: default_bg_effect(),
         }
     }
 }
