@@ -1,0 +1,7 @@
+src-tauri/target/
+src-tauri/gen/
+pkg/
+src/
+*.pkg.tar.zst
+*.log
+.DS_Store
