@@ -2169,7 +2169,7 @@ fn main() {
                             api.prevent_close();
                             let _ = win_clone.hide();
                         } else {
-                            st_win.mpv.send(MpvCmd::Quit);
+                            st_win.mpv.force_kill();
                         }
                     }
                 });
@@ -2231,6 +2231,13 @@ fn main() {
             check_for_update,
             install_update
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running ScoutDeck");
+        .build(tauri::generate_context!())
+        .expect("error while building ScoutDeck")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    st.mpv.force_kill();
+                }
+            }
+        });
 }

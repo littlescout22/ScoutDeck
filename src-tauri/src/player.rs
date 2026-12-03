@@ -64,6 +64,7 @@ pub enum PlayerEvent {
 pub struct MpvEngine {
     cmd_tx: mpsc::UnboundedSender<MpvCmd>,
     _child: Arc<Mutex<Option<Child>>>,
+    child_pid: Option<u32>,
     #[cfg(unix)]
     socket_path: PathBuf,
 }
@@ -105,6 +106,7 @@ impl MpvEngine {
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         let child = cmd.spawn()?;
+        let child_pid = child.id();
 
         let child_arc = Arc::new(Mutex::new(Some(child)));
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<MpvCmd>();
@@ -255,6 +257,7 @@ impl MpvEngine {
         Ok(Self {
             cmd_tx,
             _child: child_arc,
+            child_pid,
             #[cfg(unix)]
             socket_path,
         })
@@ -263,11 +266,36 @@ impl MpvEngine {
     pub fn send(&self, cmd: MpvCmd) {
         let _ = self.cmd_tx.send(cmd);
     }
+
+    pub fn force_kill(&self) {
+        let _ = self.cmd_tx.send(MpvCmd::Quit);
+        if let Ok(mut guard) = self._child.try_lock() {
+            if let Some(mut ch) = guard.take() {
+                let _ = ch.start_kill();
+            }
+        }
+        if let Some(pid) = self.child_pid {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("taskkill")
+                    .args(["/F", "/PID", &pid.to_string()])
+                    .creation_flags(0x08000000)
+                    .spawn();
+            }
+            #[cfg(unix)]
+            {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &pid.to_string()])
+                    .spawn();
+            }
+        }
+    }
 }
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
-        let _ = self.cmd_tx.send(MpvCmd::Quit);
+        self.force_kill();
         #[cfg(unix)]
         let _ = std::fs::remove_file(&self.socket_path);
     }
