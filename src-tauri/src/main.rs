@@ -1529,24 +1529,6 @@ async fn install_update(download_url: String, app: AppHandle) -> Result<(), Stri
 
 #[tauri::command]
 async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    // First check if WebKit already has an active VK session in cookies file
-    if let Some(cookie_str) = vkmusic::read_webkit_vk_cookies() {
-        let proxy = state.config.read().await.proxies.vk.clone();
-        if let Ok((tok, uid)) = vkmusic::fetch_web_token(&cookie_str, &proxy).await {
-            {
-                let mut cfg = state.config.write().await;
-                cfg.vk_cookie = Some(cookie_str);
-                cfg.vk_token = Some(tok);
-                if uid.is_some() {
-                    cfg.vk_user_id = uid;
-                }
-                let _ = save_config(&cfg);
-            }
-            let _ = app.emit("vk-auth-changed", true);
-            return Ok(());
-        }
-    }
-
     if let Some(existing) = app.get_webview_window("vk-auth") {
         let _ = existing.set_focus();
         return Ok(());
@@ -1556,20 +1538,32 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         .parse()
         .map_err(|e: url::ParseError| e.to_string())?;
 
+    let auth_data_dir = std::env::temp_dir().join(format!(
+        "scoutdeck-vk-auth-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    ));
+    let _ = std::fs::create_dir_all(&auth_data_dir);
+
     let _win = WebviewWindowBuilder::new(&app, "vk-auth", WebviewUrl::External(parsed_url))
         .title("Вход в VK по QR-коду")
         .inner_size(860.0, 680.0)
         .resizable(true)
+        .data_directory(auth_data_dir.clone())
         .build()
         .map_err(|e| e.to_string())?;
 
     let st_poll = state.inner().clone();
     let app_poll = app.clone();
     let vk_urls: Vec<url::Url> = [
-        "https://m.vk.ru",
         "https://vk.ru",
-        "https://m.vk.com",
+        "https://login.vk.ru",
+        "https://id.vk.ru",
+        "https://m.vk.ru",
         "https://vk.com",
+        "https://login.vk.com",
     ]
     .iter()
     .filter_map(|u| u.parse().ok())
@@ -1579,11 +1573,19 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
             let Some(w) = app_poll.get_webview_window("vk-auth") else {
+                let _ = std::fs::remove_dir_all(&auth_data_dir);
                 break;
             };
 
-            // Cross-platform cookie extraction (WebView2 on Windows + WebKitGTK on Linux)
             let mut map = std::collections::BTreeMap::<String, String>::new();
+            if let Ok(all_cookies) = w.cookies() {
+                for c in all_cookies {
+                    let dom = c.domain().unwrap_or("");
+                    if (dom.contains("vk.ru") || dom.contains("vk.com")) && !c.value().is_empty() {
+                        map.insert(c.name().to_string(), c.value().to_string());
+                    }
+                }
+            }
             for u in &vk_urls {
                 if let Ok(cookies) = w.cookies_for_url(u.clone()) {
                     for c in cookies {
@@ -1594,32 +1596,32 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
                 }
             }
 
-            let cookie_opt = if map.contains_key("remixsid") || map.contains_key("remixnsid") {
-                Some(
-                    map.iter()
-                        .map(|(k, v)| format!("{k}={v}"))
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                )
-            } else {
-                vkmusic::read_webkit_vk_cookies()
-            };
-
-            if let Some(cookie_str) = cookie_opt {
+            if map.contains_key("remixsid") || map.contains_key("remixnsid") {
+                let cookie_str = map
+                    .iter()
+                    .map(|(k, v)| format!("{k}={v}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
                 let proxy = st_poll.config.read().await.proxies.vk.clone();
-                if let Ok((tok, uid)) = vkmusic::fetch_web_token(&cookie_str, &proxy).await {
-                    {
-                        let mut cfg = st_poll.config.write().await;
-                        cfg.vk_cookie = Some(cookie_str);
-                        cfg.vk_token = Some(tok);
-                        if uid.is_some() {
-                            cfg.vk_user_id = uid;
+                match vkmusic::fetch_web_token(&cookie_str, &proxy).await {
+                    Ok((tok, uid)) => {
+                        {
+                            let mut cfg = st_poll.config.write().await;
+                            cfg.vk_cookie = Some(cookie_str);
+                            cfg.vk_token = Some(tok);
+                            if uid.is_some() {
+                                cfg.vk_user_id = uid;
+                            }
+                            let _ = save_config(&cfg);
                         }
-                        let _ = save_config(&cfg);
+                        let _ = w.close();
+                        let _ = std::fs::remove_dir_all(&auth_data_dir);
+                        let _ = app_poll.emit("vk-auth-changed", true);
+                        break;
                     }
-                    let _ = w.close();
-                    let _ = app_poll.emit("vk-auth-changed", true);
-                    break;
+                    Err(e) => {
+                        eprintln!("[vk-auth] fetch_web_token error: {e:#}");
+                    }
                 }
             }
         }

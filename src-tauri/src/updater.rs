@@ -188,3 +188,32 @@ pub async fn download_and_install_update(
         anyhow::bail!("Автоустановка не поддерживается на этой платформе");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_parse_semver() {
+        assert_eq!(parse_semver("v2.0.6"), (2, 0, 6));
+        assert_eq!(parse_semver("2.0.5"), (2, 0, 5));
+        assert!(parse_semver("v2.0.6") > parse_semver("2.0.5"));
+        assert!(parse_semver("2.1.0") > parse_semver("2.0.9"));
+        assert!(parse_semver("2.0.6") == parse_semver("v2.0.6"));
+    }
+
+    #[test]
+    fn test_parse_expanded_assets() {
+        let html = r#"
+            <a href="/littlescout22/ScoutDeck/releases/download/v2.0.6/ScoutDeck_2.0.6_amd64.AppImage">AppImage</a>
+            <a href="/littlescout22/ScoutDeck/releases/download/v2.0.6/ScoutDeck_2.0.6_x64-setup.exe">Setup</a>
+        "#;
+        let assets = parse_expanded_assets(html);
+        assert_eq!(assets.len(), 2);
+        assert_eq!(assets[0].name, "ScoutDeck_2.0.6_amd64.AppImage");
+        assert_eq!(
+            assets[1].browser_download_url,
+            "https://github.com/littlescout22/ScoutDeck/releases/download/v2.0.6/ScoutDeck_2.0.6_x64-setup.exe"
+        );
+    }
+}

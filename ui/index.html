@@ -257,24 +257,31 @@
       </div>
 
       <div style="display:flex; flex-direction:column; gap:10px;">
-        <input id="vk-login-input" class="text-input" type="text" placeholder="Телефон или Email" />
-        <input id="vk-pass-input" class="text-input" type="password" placeholder="Пароль" />
-        <input id="vk-2fa-input" class="text-input hidden" type="text" placeholder="Код подтверждения (SMS / приложение)" />
-        <div id="vk-captcha-box" class="hidden" style="display:flex; align-items:center; gap:10px;">
-          <img id="vk-captcha-img" src="" alt="captcha" style="border-radius:8px; height:40px;" />
-          <input id="vk-captcha-input" class="text-input" type="text" placeholder="Код с картинки" />
-        </div>
-        <p id="vk-login-err" class="section-sub" style="color:#ff7b91; min-height:16px;"></p>
-        <button id="btn-vk-browser" class="primary-btn" style="width:100%; padding:11px;">📱 Войти по QR-коду (через окно VK)</button>
-        <button id="btn-vk-submit" class="secondary-btn" style="width:100%; padding:10px;">Войти по логину и паролю</button>
+        <button id="btn-vk-browser" class="primary-btn" style="width:100%; padding:12px; font-size:14px;">📱 Войти по QR-коду (через окно VK)</button>
+        <p class="section-sub" style="margin:0 0 4px;">Рекомендуется: сканируй QR приложением VK на телефоне — без капчи и лимитов пароля.</p>
 
-        <div style="border-top:1px solid var(--border); margin-top:6px; padding-top:10px;">
-          <p class="section-sub" style="margin-bottom:6px;">Или вставьте готовый токен VK (вместе с <code>vk1.a.</code>) или всю ссылку из адресной строки:</p>
-          <div style="display:flex; gap:8px;">
-            <input id="vk-token-input" class="text-input" type="password" placeholder="vk1.a. ... или https://oauth.vk.com/blank.html#access_token=..." />
-            <button id="btn-vk-token-submit" class="secondary-btn">Ок</button>
+        <details style="border-top:1px solid var(--border); padding-top:10px;">
+          <summary style="cursor:pointer; color:var(--text-dim); font-size:13px; user-select:none;">Другие способы: по паролю или токену</summary>
+          <div style="display:flex; flex-direction:column; gap:10px; margin-top:10px;">
+            <input id="vk-login-input" class="text-input" type="text" placeholder="Телефон или Email" />
+            <input id="vk-pass-input" class="text-input" type="password" placeholder="Пароль" />
+            <input id="vk-2fa-input" class="text-input hidden" type="text" placeholder="Код подтверждения (SMS / приложение)" />
+            <div id="vk-captcha-box" class="hidden" style="display:flex; align-items:center; gap:10px;">
+              <img id="vk-captcha-img" src="" alt="captcha" style="border-radius:8px; height:40px;" />
+              <input id="vk-captcha-input" class="text-input" type="text" placeholder="Код с картинки" />
+            </div>
+            <p id="vk-login-err" class="section-sub" style="color:#ff7b91; min-height:16px;"></p>
+            <button id="btn-vk-submit" class="secondary-btn" style="width:100%; padding:10px;">Войти по логину и паролю</button>
+
+            <div style="border-top:1px solid var(--border); margin-top:4px; padding-top:10px;">
+              <p class="section-sub" style="margin-bottom:6px;">Или вставьте готовый токен VK (вместе с <code>vk1.a.</code>) или всю ссылку из адресной строки:</p>
+              <div style="display:flex; gap:8px;">
+                <input id="vk-token-input" class="text-input" type="password" placeholder="vk1.a. ... или https://oauth.vk.com/blank.html#access_token=..." />
+                <button id="btn-vk-token-submit" class="secondary-btn">Ок</button>
+              </div>
+            </div>
           </div>
-        </div>
+        </details>
       </div>
     </div>
   </div>

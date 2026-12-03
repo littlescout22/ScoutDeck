@@ -1709,13 +1709,18 @@ btnVkSubmit?.addEventListener('click', async () => {
       vkCaptchaBox.classList.remove('hidden');
       vkLoginErr.textContent = 'Введите код с картинки';
     } else {
-      vkLoginErr.textContent = res.message || 'Ошибка авторизации';
+      const msg = res.message || 'Ошибка авторизации';
+      if (/слишком много|too many|несколько часов|rate/i.test(msg)) {
+        vkLoginErr.textContent = 'VK временно ограничил вход по паролю — нажми «📱 Войти по QR-коду» выше, он работает сразу!';
+      } else {
+        vkLoginErr.textContent = msg;
+      }
     }
   } catch (err) {
     vkLoginErr.textContent = String(err);
   } finally {
     btnVkSubmit.disabled = false;
-    btnVkSubmit.textContent = 'Войти';
+    btnVkSubmit.textContent = 'Войти по логину и паролю';
   }
 });
 

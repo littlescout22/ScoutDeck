@@ -1,6 +1,6 @@
 [package]
 name = "unimusic"
-version = "2.0.6"
+version = "2.0.7"
 description = "Seamless unified music player for VK Music and YouTube Music"
 authors = ["littlescout"]
 edition = "2021"
