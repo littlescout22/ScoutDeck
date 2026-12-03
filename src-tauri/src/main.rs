@@ -1552,13 +1552,13 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         return Ok(());
     }
 
-    let parsed_url: url::Url = "https://m.vk.ru/audio"
+    let parsed_url: url::Url = "https://vk.ru/"
         .parse()
         .map_err(|e: url::ParseError| e.to_string())?;
 
     let _win = WebviewWindowBuilder::new(&app, "vk-auth", WebviewUrl::External(parsed_url))
-        .title("Вход в VK Музыку")
-        .inner_size(460.0, 680.0)
+        .title("Вход в VK по QR-коду")
+        .inner_size(860.0, 680.0)
         .resizable(true)
         .build()
         .map_err(|e| e.to_string())?;
