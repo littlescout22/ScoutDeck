@@ -476,8 +476,8 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
         });
     }
 
-    // Pre-download the immediate next YouTube track to Opus once the current track begins playing
-    let next_yt_track: Option<Track> = {
+    // Pre-download the immediate next YouTube track to Opus only when auto-caching is enabled
+    let next_yt_track: Option<Track> = if cfg.cache_tracks {
         let snap = state.snapshot.read().await;
         pick_next_index(&snap)
             .and_then(|idx| snap.queue.get(idx).cloned())
@@ -486,6 +486,8 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                     && t.id != current_track_id
                     && !audio_cache::is_track_cached(t)
             })
+    } else {
+        None
     };
     if let Some(next_t) = next_yt_track {
         let snap_arc = state.snapshot.clone();
