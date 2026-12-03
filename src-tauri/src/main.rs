@@ -7,6 +7,7 @@ mod models;
 mod mpris;
 mod player;
 mod tray;
+mod updater;
 mod vkmusic;
 mod ytmusic;
 
@@ -1513,6 +1514,20 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
 }
 
 #[tauri::command]
+async fn check_for_update() -> Result<updater::UpdateInfo, String> {
+    updater::check_github_update()
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
+async fn install_update(download_url: String, app: AppHandle) -> Result<(), String> {
+    updater::download_and_install_update(app, download_url)
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+
+#[tauri::command]
 async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     // First check if WebKit already has an active VK session in cookies file
     if let Some(cookie_str) = vkmusic::read_webkit_vk_cookies() {
@@ -2170,7 +2185,9 @@ fn main() {
             vk_login_token,
             logout_vk,
             open_yt_login,
-            logout_yt
+            logout_yt,
+            check_for_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running ScoutDeck");

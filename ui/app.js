@@ -1179,6 +1179,17 @@ async function renderSettings() {
       </div>
 
       <div class="card">
+        <h3>Обновления (OTA)</h3>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+          <div>
+            <strong>ScoutDeck</strong>
+            <p class="section-sub" id="settings-ota-status">Проверка новых релизов с GitHub</p>
+          </div>
+          <button id="btn-check-ota" class="secondary-btn">Проверить обновления</button>
+        </div>
+      </div>
+
+      <div class="card">
         <h3>Нейролинк (Аккаунты)</h3>
         <div style="display:flex; flex-direction:column; gap:12px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
@@ -1346,6 +1357,8 @@ async function renderSettings() {
     });
   });
 
+  document.getElementById('btn-check-ota')?.addEventListener('click', () => checkForUpdates(true));
+
   document.getElementById('btn-cfg-open-offline')?.addEventListener('click', () => {
     invoke('open_offline_folder').catch((e) => showToast('Ошибка: ' + e));
   });
@@ -1494,8 +1507,17 @@ function renderEqualizer() {
   });
 }
 
+function setMobilePane(showDeck) {
+  const ws = document.querySelector('.workspace');
+  const lbl = document.getElementById('mobile-pane-label');
+  if (!ws) return;
+  ws.classList.toggle('show-deck', showDeck);
+  if (lbl) lbl.textContent = showDeck ? '☰ Список' : '🎵 Плеер';
+}
+
 function switchView(view) {
   currentView = view;
+  setMobilePane(false);
   document.querySelectorAll('.nav-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === view);
   });
@@ -1615,6 +1637,18 @@ function applySnapshot(snap) {
 }
 
 // Event Listeners
+document.getElementById('btn-mobile-pane')?.addEventListener('click', () => {
+  const ws = document.querySelector('.workspace');
+  setMobilePane(!ws?.classList.contains('show-deck'));
+});
+
+document.querySelector('.nav-capsule')?.addEventListener('wheel', (e) => {
+  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+    e.currentTarget.scrollLeft += e.deltaY;
+    e.preventDefault();
+  }
+}, { passive: false });
+
 document.querySelectorAll('.nav-tab').forEach((btn) => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
@@ -2264,6 +2298,62 @@ listen('yt-auth-changed', (e) => {
   else if (currentView === 'settings') renderSettings();
 });
 
+let latestUpdateInfo = null;
+
+async function checkForUpdates(manual = false) {
+  const statusEl = document.getElementById('settings-ota-status');
+  if (manual && statusEl) statusEl.textContent = 'Проверяю GitHub...';
+  try {
+    const info = await invoke('check_for_update');
+    latestUpdateInfo = info;
+    if (statusEl) {
+      statusEl.textContent = info.has_update
+        ? `Доступна v${info.latest_version} (текущая v${info.current_version})`
+        : `Установлена актуальная версия v${info.current_version}`;
+    }
+    if (info.has_update) {
+      const banner = document.getElementById('ota-banner');
+      const text = document.getElementById('ota-banner-text');
+      const btn = document.getElementById('btn-ota-install');
+      if (text) text.textContent = `Доступно обновление ScoutDeck v${info.latest_version}`;
+      if (btn) btn.textContent = info.can_auto_install ? 'Обновить' : 'Скачать';
+      banner?.classList.remove('hidden');
+      if (manual) showToast(`Доступна новая версия v${info.latest_version}!`);
+    } else if (manual) {
+      showToast(`У тебя уже последняя версия (v${info.current_version})`);
+    }
+  } catch (err) {
+    if (statusEl) statusEl.textContent = 'Не удалось проверить обновления';
+    if (manual) showToast('Ошибка проверки обновлений: ' + err);
+  }
+}
+
+document.getElementById('btn-ota-dismiss')?.addEventListener('click', () => {
+  document.getElementById('ota-banner')?.classList.add('hidden');
+});
+
+document.getElementById('btn-ota-install')?.addEventListener('click', async () => {
+  if (!latestUpdateInfo) return;
+  const btn = document.getElementById('btn-ota-install');
+  if (latestUpdateInfo.can_auto_install && latestUpdateInfo.download_url) {
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'Скачиваю...';
+    }
+    try {
+      await invoke('install_update', { downloadUrl: latestUpdateInfo.download_url });
+    } catch (err) {
+      showToast('Ошибка обновления: ' + err);
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = 'Обновить';
+      }
+    }
+  } else {
+    window.open(latestUpdateInfo.html_url, '_blank');
+  }
+});
+
 // Init
 (async () => {
   appConfig = await invoke('get_config');
@@ -2271,4 +2361,5 @@ listen('yt-auth-changed', (e) => {
   const snap = await invoke('get_snapshot');
   applySnapshot(snap);
   renderHome();
+  setTimeout(() => checkForUpdates(false), 4000);
 })();
