@@ -1,8 +1,9 @@
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tauri::AppHandle;
 
-const GITHUB_RELEASES_API: &str =
-    "https://api.github.com/repos/littlescout22/ScoutDeck/releases/latest";
+const GITHUB_LATEST_URL: &str = "https://github.com/littlescout22/ScoutDeck/releases/latest";
+const GITHUB_ASSETS_PREFIX: &str =
+    "https://github.com/littlescout22/ScoutDeck/releases/expanded_assets/";
 
 #[derive(Debug, Serialize)]
 pub struct UpdateInfo {
@@ -15,16 +16,8 @@ pub struct UpdateInfo {
     pub can_auto_install: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct GithubRelease {
-    tag_name: String,
-    html_url: String,
-    body: Option<String>,
-    assets: Vec<GithubAsset>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAsset {
+#[derive(Debug)]
+struct ReleaseAsset {
     name: String,
     browser_download_url: String,
 }
@@ -42,7 +35,7 @@ fn parse_semver(raw: &str) -> (u64, u64, u64) {
     (major, minor, patch)
 }
 
-fn pick_asset_url(assets: &[GithubAsset]) -> (Option<String>, bool) {
+fn pick_asset_url(assets: &[ReleaseAsset]) -> (Option<String>, bool) {
     if cfg!(windows) {
         if let Some(a) = assets
             .iter()
@@ -71,29 +64,75 @@ fn pick_asset_url(assets: &[GithubAsset]) -> (Option<String>, bool) {
     (None, false)
 }
 
+fn parse_expanded_assets(html: &str) -> Vec<ReleaseAsset> {
+    let needle = "/littlescout22/ScoutDeck/releases/download/";
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find(needle) {
+        let from_path = &rest[idx..];
+        let end = from_path.find('"').unwrap_or(from_path.len());
+        let rel_url = &from_path[..end];
+        if let Some(name) = rel_url.rsplit('/').next() {
+            if !name.is_empty() && !out.iter().any(|a: &ReleaseAsset| a.name == name) {
+                out.push(ReleaseAsset {
+                    name: name.to_string(),
+                    browser_download_url: format!("https://github.com{rel_url}"),
+                });
+            }
+        }
+        rest = &from_path[end..];
+    }
+    out
+}
+
 pub async fn check_github_update() -> anyhow::Result<UpdateInfo> {
     let current = env!("CARGO_PKG_VERSION").to_string();
-    let client = reqwest::Client::builder()
+
+    // Use web redirect instead of api.github.com to avoid the 60 req/hr unauthenticated 403 rate limit
+    let no_redirect_client = reqwest::Client::builder()
         .user_agent("ScoutDeck-Updater")
+        .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(12))
         .build()?;
 
-    let resp = client.get(GITHUB_RELEASES_API).send().await?;
-    if !resp.status().is_success() {
-        anyhow::bail!("GitHub API вернул статус {}", resp.status());
-    }
-    let rel: GithubRelease = resp.json().await?;
-    let latest = rel.tag_name.trim().trim_start_matches('v').to_string();
+    let head_resp = no_redirect_client.get(GITHUB_LATEST_URL).send().await?;
+    let location = head_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| anyhow::anyhow!("GitHub не вернул редирект на последний релиз ({})", head_resp.status()))?
+        .to_string();
+
+    let tag = location
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("Не удалось определить тег релиза из {location}"))?
+        .to_string();
+
+    let latest = tag.trim_start_matches('v').to_string();
     let has_update = parse_semver(&latest) > parse_semver(&current);
-    let (download_url, can_auto_install) = pick_asset_url(&rel.assets);
+
+    let (download_url, can_auto_install) = if has_update {
+        let client = reqwest::Client::builder()
+            .user_agent("ScoutDeck-Updater")
+            .timeout(std::time::Duration::from_secs(12))
+            .build()?;
+        let assets_url = format!("{GITHUB_ASSETS_PREFIX}{tag}");
+        let html = client.get(&assets_url).send().await?.text().await?;
+        let assets = parse_expanded_assets(&html);
+        pick_asset_url(&assets)
+    } else {
+        (None, false)
+    };
 
     Ok(UpdateInfo {
         has_update,
         current_version: current,
         latest_version: latest,
-        release_notes: rel.body.unwrap_or_default(),
+        release_notes: String::new(),
         download_url,
-        html_url: rel.html_url,
+        html_url: location,
         can_auto_install,
     })
 }
