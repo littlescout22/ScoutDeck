@@ -65,3 +65,10 @@ updpkgsums && makepkg -si
 ```
 
 </details>
+
+---
+
+## 🤝 Авторы и разработка
+
+- **[@littlescout22](https://github.com/littlescout22)** — идея проекта, концепция дизайна, тестирование и публикация.
+- **Antigravity (Google Deepmind)** — разработка значительной части кодовой базы (Rust-бэкенд на Tauri v2, интеграция `mpv` / `yt-dlp` / VK Музыки, оффлайн-кэш, синхронный текст и настройка CI/CD).
