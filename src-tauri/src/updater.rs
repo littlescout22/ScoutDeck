@@ -154,10 +154,26 @@ pub async fn download_and_install_update(
 
     #[cfg(windows)]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+
         let installer_path = std::env::temp_dir().join("ScoutDeck-update-setup.exe");
         tokio::fs::write(&installer_path, &bytes).await?;
-        std::process::Command::new(&installer_path).spawn()?;
-        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+
+        let current_exe = std::env::current_exe()?;
+        let inst = installer_path.to_string_lossy();
+        let exe = current_exe.to_string_lossy();
+
+        // Silent NSIS update (/S) + automatic relaunch after installer finishes
+        let script = format!(
+            "ping -n 2 127.0.0.1 >nul & \"{inst}\" /S & del /f /q \"{inst}\" & start \"\" \"{exe}\""
+        );
+        std::process::Command::new("cmd")
+            .args(["/C", &script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()?;
+
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         app.exit(0);
         return Ok(());
     }

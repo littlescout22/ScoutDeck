@@ -1357,7 +1357,8 @@ async function renderSettings() {
     });
   });
 
-  document.getElementById('btn-check-ota')?.addEventListener('click', () => checkForUpdates(true));
+  const otaBtn = document.getElementById('btn-check-ota');
+  if (otaBtn) otaBtn.onclick = () => checkForUpdates(true);
 
   document.getElementById('btn-cfg-open-offline')?.addEventListener('click', () => {
     invoke('open_offline_folder').catch((e) => showToast('Ошибка: ' + e));
@@ -2284,8 +2285,30 @@ listen('yt-auth-changed', (e) => {
 
 let latestUpdateInfo = null;
 
+async function runAutoInstallUpdate(btnEl, defaultText) {
+  if (!latestUpdateInfo) return;
+  if (latestUpdateInfo.can_auto_install && latestUpdateInfo.download_url) {
+    if (btnEl) {
+      btnEl.disabled = true;
+      btnEl.textContent = 'Скачиваю и устанавливаю...';
+    }
+    try {
+      await invoke('install_update', { downloadUrl: latestUpdateInfo.download_url });
+    } catch (err) {
+      showToast('Ошибка обновления: ' + err);
+      if (btnEl) {
+        btnEl.disabled = false;
+        btnEl.textContent = defaultText;
+      }
+    }
+  } else {
+    window.open(latestUpdateInfo.html_url, '_blank');
+  }
+}
+
 async function checkForUpdates(manual = false) {
   const statusEl = document.getElementById('settings-ota-status');
+  const settingsBtn = document.getElementById('btn-check-ota');
   if (manual && statusEl) statusEl.textContent = 'Проверяю GitHub...';
   try {
     const info = await invoke('check_for_update');
@@ -2296,6 +2319,11 @@ async function checkForUpdates(manual = false) {
         : `Установлена актуальная версия v${info.current_version}`;
     }
     if (info.has_update) {
+      if (settingsBtn && info.can_auto_install) {
+        settingsBtn.className = 'primary-btn';
+        settingsBtn.textContent = `Обновить до v${info.latest_version}`;
+        settingsBtn.onclick = () => runAutoInstallUpdate(settingsBtn, `Обновить до v${info.latest_version}`);
+      }
       const banner = document.getElementById('ota-banner');
       const text = document.getElementById('ota-banner-text');
       const btn = document.getElementById('btn-ota-install');
@@ -2316,26 +2344,9 @@ document.getElementById('btn-ota-dismiss')?.addEventListener('click', () => {
   document.getElementById('ota-banner')?.classList.add('hidden');
 });
 
-document.getElementById('btn-ota-install')?.addEventListener('click', async () => {
-  if (!latestUpdateInfo) return;
+document.getElementById('btn-ota-install')?.addEventListener('click', () => {
   const btn = document.getElementById('btn-ota-install');
-  if (latestUpdateInfo.can_auto_install && latestUpdateInfo.download_url) {
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'Скачиваю...';
-    }
-    try {
-      await invoke('install_update', { downloadUrl: latestUpdateInfo.download_url });
-    } catch (err) {
-      showToast('Ошибка обновления: ' + err);
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'Обновить';
-      }
-    }
-  } else {
-    window.open(latestUpdateInfo.html_url, '_blank');
-  }
+  runAutoInstallUpdate(btn, 'Обновить');
 });
 
 // Init
