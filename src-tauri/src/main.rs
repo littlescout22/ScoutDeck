@@ -1665,7 +1665,14 @@ async fn vk_login_password(
 
 #[tauri::command]
 async fn vk_login_token(token: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    let clean = token.trim().to_string();
+    let raw = token.trim();
+    let extracted = if let Some(pos) = raw.find("access_token=") {
+        let after = &raw[pos + "access_token=".len()..];
+        after.split(&['&', '#', ' ', '\n', '\r'][..]).next().unwrap_or("")
+    } else {
+        raw
+    };
+    let clean = extracted.trim().to_string();
     if clean.is_empty() {
         return Err("Пустой токен".into());
     }
