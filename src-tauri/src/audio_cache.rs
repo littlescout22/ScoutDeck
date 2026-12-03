@@ -1,0 +1,454 @@
+use crate::config::mpv_proxy_arg;
+use crate::models::{Playlist, ProxyConfig, ProxyMode, Source, Track};
+use reqwest::{Client, Proxy};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::io::AsyncWriteExt;
+use tokio::process::Command;
+
+const OPUS_BITRATE: &str = "96k";
+const MIN_VALID_BYTES: u64 = 4096;
+
+static OFFLINE_DIR_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+
+pub fn set_offline_dir_override(dir: Option<&str>) {
+    let lock = OFFLINE_DIR_OVERRIDE.get_or_init(|| RwLock::new(None));
+    if let Ok(mut guard) = lock.write() {
+        *guard = dir
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+    }
+}
+
+pub fn tracks_cache_dir() -> PathBuf {
+    if let Some(lock) = OFFLINE_DIR_OVERRIDE.get() {
+        if let Ok(guard) = lock.read() {
+            if let Some(p) = guard.as_ref() {
+                return p.clone();
+            }
+        }
+    }
+    let base = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    base.join("unimusic").join("tracks")
+}
+
+pub fn track_cache_key(track: &Track) -> String {
+    let src = match track.source {
+        Source::Vk => "vk",
+        Source::Yt => "yt",
+    };
+    let mut hasher = Sha1::new();
+    hasher.update(src.as_bytes());
+    hasher.update(b":");
+    hasher.update(track.id.as_bytes());
+    let hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!("{src}_{}", &hex[..20])
+}
+
+pub fn opus_path_for_track(track: &Track) -> PathBuf {
+    tracks_cache_dir().join(format!("{}.opus", track_cache_key(track)))
+}
+
+fn meta_path_for_key(dir: &Path, key: &str) -> PathBuf {
+    dir.join(format!("{key}.json"))
+}
+
+fn save_track_metadata(dir: &Path, key: &str, track: &Track) {
+    let mut clean = track.clone();
+    clean.stream_url = None;
+    if let Ok(json) = serde_json::to_string(&clean) {
+        let _ = fs::write(meta_path_for_key(dir, key), json);
+    }
+}
+
+/// Returns the local `.opus` file path if cached and valid, refreshing its mtime for LRU.
+pub fn get_cached_track_path(track: &Track) -> Option<PathBuf> {
+    let path = opus_path_for_track(track);
+    let meta = fs::metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() < MIN_VALID_BYTES {
+        return None;
+    }
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
+        let _ = file.set_modified(SystemTime::now());
+    }
+    let dir = tracks_cache_dir();
+    let key = track_cache_key(track);
+    if !meta_path_for_key(&dir, &key).exists() {
+        save_track_metadata(&dir, &key, track);
+    }
+    Some(path)
+}
+
+pub fn is_track_cached(track: &Track) -> bool {
+    let path = opus_path_for_track(track);
+    fs::metadata(&path)
+        .map(|m| m.is_file() && m.len() >= MIN_VALID_BYTES)
+        .unwrap_or(false)
+}
+
+pub fn remove_cached_track(track: &Track) -> anyhow::Result<bool> {
+    let dir = tracks_cache_dir();
+    let key = track_cache_key(track);
+    let path = dir.join(format!("{key}.opus"));
+    let meta_path = meta_path_for_key(&dir, &key);
+    let _ = fs::remove_file(&meta_path);
+    if path.exists() {
+        fs::remove_file(&path)?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn build_download_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result<Client> {
+    let mut builder = Client::builder()
+        .user_agent(user_agent)
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(300))
+        .cookie_store(true);
+
+    match proxy_cfg.mode {
+        ProxyMode::Direct => {
+            builder = builder.no_proxy();
+        }
+        ProxyMode::Custom => {
+            let trimmed = proxy_cfg.url.trim();
+            if !trimmed.is_empty() {
+                builder = builder.proxy(Proxy::all(trimmed)?);
+            }
+        }
+        ProxyMode::System => {}
+    }
+    Ok(builder.build()?)
+}
+
+async fn download_via_reqwest(
+    stream_url: &str,
+    user_agent: &str,
+    proxy: &ProxyConfig,
+    dest: &Path,
+) -> anyhow::Result<()> {
+    let client = build_download_client(proxy, user_agent)?;
+    let mut resp = client.get(stream_url).send().await?;
+    if !resp.status().is_success() {
+        anyhow::bail!("HTTP {} при загрузке аудио для кэша", resp.status());
+    }
+    let mut file = tokio::fs::File::create(dest).await?;
+    let mut total: u64 = 0;
+    while let Some(chunk) = resp.chunk().await? {
+        file.write_all(&chunk).await?;
+        total += chunk.len() as u64;
+    }
+    file.flush().await?;
+    if total < MIN_VALID_BYTES {
+        anyhow::bail!("Слишком маленький аудиофайл ({total} байт)");
+    }
+    Ok(())
+}
+
+async fn download_yt_via_ytdlp(
+    video_id: &str,
+    proxy: &ProxyConfig,
+    dest: &Path,
+) -> anyhow::Result<()> {
+    let _ = tokio::fs::remove_file(dest).await;
+    let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
+    let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
+
+    let mut cmd = Command::new(&ytdlp_bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.arg("-f")
+        .arg("bestaudio/best")
+        .arg("-o")
+        .arg(dest)
+        .arg("--force-overwrites")
+        .arg("--no-part")
+        .arg("--no-warnings")
+        .arg("--no-playlist")
+        .arg("--no-check-certificates")
+        .kill_on_drop(true);
+
+    if std::path::Path::new("/usr/bin/node").exists() {
+        cmd.arg("--js-runtimes").arg("node:/usr/bin/node");
+    }
+    if let Some(p) = mpv_proxy_arg(proxy) {
+        if !p.is_empty() {
+            cmd.arg("--proxy").arg(p);
+        }
+    }
+    cmd.arg(&yt_url);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    let out = tokio::time::timeout(Duration::from_secs(180), cmd.output())
+        .await
+        .map_err(|_| anyhow::anyhow!("Таймаут yt-dlp при скачивании для кэша"))??;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        anyhow::bail!("yt-dlp ошибка кэширования: {}", err.trim());
+    }
+    let meta = tokio::fs::metadata(dest).await?;
+    if meta.len() < MIN_VALID_BYTES {
+        anyhow::bail!("yt-dlp скачал слишком маленький файл ({} байт)", meta.len());
+    }
+    Ok(())
+}
+
+/// Downloads the track stream (with yt-dlp fallback for YouTube) and transcodes to Opus (~96 kbps VBR).
+pub async fn cache_track_opus(
+    track: &Track,
+    stream_url: &str,
+    user_agent: &str,
+    proxy: &ProxyConfig,
+    max_mb: u64,
+) -> anyhow::Result<PathBuf> {
+    let dir = tracks_cache_dir();
+    fs::create_dir_all(&dir)?;
+
+    let key = track_cache_key(track);
+    let final_path = dir.join(format!("{key}.opus"));
+    if let Ok(meta) = fs::metadata(&final_path) {
+        if meta.len() >= MIN_VALID_BYTES {
+            save_track_metadata(&dir, &key, track);
+            return Ok(final_path);
+        }
+    }
+
+    let src_tmp = dir.join(format!("{key}.src.tmp"));
+    let opus_tmp = dir.join(format!("{key}.opus.tmp"));
+    let _ = tokio::fs::remove_file(&src_tmp).await;
+    let _ = tokio::fs::remove_file(&opus_tmp).await;
+
+    let dl_res = download_via_reqwest(stream_url, user_agent, proxy, &src_tmp).await;
+    if let Err(e) = dl_res {
+        let _ = tokio::fs::remove_file(&src_tmp).await;
+        if track.source == Source::Yt {
+            eprintln!("[audio_cache] reqwest не смог скачать YT ({e}), пробую yt-dlp...");
+            download_yt_via_ytdlp(&track.id, proxy, &src_tmp).await?;
+        } else {
+            return Err(e);
+        }
+    }
+
+    let ffmpeg_bin = crate::config::resolve_tool_bin("ffmpeg");
+    let mut ff = Command::new(&ffmpeg_bin);
+    #[cfg(windows)]
+    ff.creation_flags(0x08000000);
+    ff.arg("-y")
+        .arg("-nostdin")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-i")
+        .arg(&src_tmp)
+        .arg("-vn")
+        .arg("-c:a")
+        .arg("libopus")
+        .arg("-b:a")
+        .arg(OPUS_BITRATE)
+        .arg("-vbr")
+        .arg("on")
+        .arg("-f")
+        .arg("opus")
+        .arg(&opus_tmp)
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    ff.creation_flags(0x08000000);
+    let output = ff.output().await;
+
+    let _ = tokio::fs::remove_file(&src_tmp).await;
+
+    match output {
+        Ok(out) if out.status.success() => {
+            let meta = tokio::fs::metadata(&opus_tmp).await?;
+            if meta.len() < MIN_VALID_BYTES {
+                let _ = tokio::fs::remove_file(&opus_tmp).await;
+                anyhow::bail!("ffmpeg создал пустой opus-файл");
+            }
+            tokio::fs::rename(&opus_tmp, &final_path).await?;
+            save_track_metadata(&dir, &key, track);
+            let _ = enforce_cache_limit(&dir, max_mb);
+            Ok(final_path)
+        }
+        Ok(out) => {
+            let _ = tokio::fs::remove_file(&opus_tmp).await;
+            let err = String::from_utf8_lossy(&out.stderr);
+            anyhow::bail!("ffmpeg завершился с кодом {:?}: {}", out.status.code(), err.trim());
+        }
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&opus_tmp).await;
+            Err(e.into())
+        }
+    }
+}
+
+fn enforce_cache_limit(dir: &Path, max_mb: u64) -> anyhow::Result<()> {
+    if max_mb == 0 {
+        return Ok(());
+    }
+    let max_bytes = max_mb.saturating_mul(1024 * 1024);
+    let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+
+    for entry in fs::read_dir(dir)? {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("opus") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata() {
+            let len = meta.len();
+            let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            total = total.saturating_add(len);
+            entries.push((path, len, mtime));
+        }
+    }
+
+    if total <= max_bytes {
+        return Ok(());
+    }
+
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+    for (path, len, _) in entries {
+        if total <= max_bytes {
+            break;
+        }
+        if fs::remove_file(&path).is_ok() {
+            let _ = fs::remove_file(path.with_extension("json"));
+            total = total.saturating_sub(len);
+        }
+    }
+    Ok(())
+}
+
+pub fn get_offline_tracks() -> Vec<Track> {
+    let dir = tracks_cache_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut items: Vec<(SystemTime, Track)> = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("opus") {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() || meta.len() < MIN_VALID_BYTES {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let json_path = path.with_extension("json");
+        if let Ok(raw) = fs::read_to_string(&json_path) {
+            if let Ok(track) = serde_json::from_str::<Track>(&raw) {
+                items.push((mtime, track));
+            }
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.into_iter().map(|(_, t)| t).collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OfflinePlaylist {
+    pub playlist: Playlist,
+    pub tracks: Vec<Track>,
+    pub saved_at: u64,
+}
+
+fn offline_playlists_path() -> PathBuf {
+    tracks_cache_dir().join("offline_playlists.json")
+}
+
+pub fn get_offline_playlists() -> Vec<OfflinePlaylist> {
+    let path = offline_playlists_path();
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Vec<OfflinePlaylist>>(&raw).unwrap_or_default()
+}
+
+pub fn save_offline_playlist(playlist: Playlist, tracks: Vec<Track>) -> anyhow::Result<()> {
+    let dir = tracks_cache_dir();
+    fs::create_dir_all(&dir)?;
+    let mut list = get_offline_playlists();
+    let clean_tracks: Vec<Track> = tracks
+        .into_iter()
+        .map(|mut t| {
+            t.stream_url = None;
+            t
+        })
+        .collect();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    list.retain(|item| item.playlist.id != playlist.id);
+    list.insert(
+        0,
+        OfflinePlaylist {
+            playlist,
+            tracks: clean_tracks,
+            saved_at: now,
+        },
+    );
+    let json = serde_json::to_string_pretty(&list)?;
+    fs::write(offline_playlists_path(), json)?;
+    Ok(())
+}
+
+pub fn remove_offline_playlist(playlist_id: &str) -> anyhow::Result<bool> {
+    let mut list = get_offline_playlists();
+    let before = list.len();
+    list.retain(|item| item.playlist.id != playlist_id);
+    if list.len() == before {
+        return Ok(false);
+    }
+    let dir = tracks_cache_dir();
+    fs::create_dir_all(&dir)?;
+    let json = serde_json::to_string_pretty(&list)?;
+    fs::write(offline_playlists_path(), json)?;
+    Ok(true)
+}
+
+pub fn get_cache_stats() -> (usize, u64) {
+    let dir = tracks_cache_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return (0, 0);
+    };
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) == Some("opus") {
+            if let Ok(meta) = entry.metadata() {
+                count += 1;
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    (count, total)
+}
+
+pub fn clear_cache() -> anyhow::Result<usize> {
+    let dir = tracks_cache_dir();
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Ok(0);
+    };
+    let mut removed = 0usize;
+    for entry in rd.flatten() {
+        let path = entry.path();
+        if path.is_file() && fs::remove_file(&path).is_ok() {
+            removed += 1;
+        }
+    }
+    Ok(removed)
+}

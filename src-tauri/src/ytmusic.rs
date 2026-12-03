@@ -1,0 +1,882 @@
+use crate::config::build_client;
+use crate::models::{Playlist, ProxyConfig, Source, Track};
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const YT_UA: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36";
+
+fn build_sapisid_auth(sapisid: &str) -> String {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    let input = format!("{ts} {sapisid} https://music.youtube.com");
+    let mut hasher = Sha1::new();
+    hasher.update(input.as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    format!("SAPISIDHASH {ts}_{hex}")
+}
+
+async fn yt_browse(
+    browse_id: &str,
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Value> {
+    let client = build_client(proxy, YT_UA)?;
+    let body = json!({
+        "context": web_remix_context(),
+        "browseId": browse_id
+    });
+
+    let mut req = client
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&body);
+
+    if let Some(c) = cookie.filter(|s| !s.is_empty()) {
+        req = req.header("Cookie", c);
+        req = req.header("X-Origin", "https://music.youtube.com");
+        if let Some(sap) = sapisid.filter(|s| !s.is_empty()) {
+            req = req.header("Authorization", build_sapisid_auth(sap));
+        }
+    }
+
+    Ok(req.send().await?.json().await?)
+}
+
+async fn yt_browse_continuation(
+    continuation: &str,
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Value> {
+    let client = build_client(proxy, YT_UA)?;
+    let body = json!({
+        "context": web_remix_context(),
+        "continuation": continuation
+    });
+
+    let mut req = client
+        .post("https://music.youtube.com/youtubei/v1/browse?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&body);
+
+    if let Some(c) = cookie.filter(|s| !s.is_empty()) {
+        req = req.header("Cookie", c);
+        req = req.header("X-Origin", "https://music.youtube.com");
+        if let Some(sap) = sapisid.filter(|s| !s.is_empty()) {
+            req = req.header("Authorization", build_sapisid_auth(sap));
+        }
+    }
+
+    Ok(req.send().await?.json().await?)
+}
+
+fn extract_continuation_token(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(tok) = map
+                .get("nextContinuationData")
+                .and_then(|d| d.get("continuation"))
+                .and_then(|c| c.as_str())
+            {
+                return Some(tok.to_string());
+            }
+            if let Some(tok) = map
+                .get("continuationCommand")
+                .and_then(|d| d.get("token"))
+                .and_then(|c| c.as_str())
+            {
+                return Some(tok.to_string());
+            }
+            for v in map.values() {
+                if let Some(tok) = extract_continuation_token(v) {
+                    return Some(tok);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(tok) = extract_continuation_token(v) {
+                    return Some(tok);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn web_remix_context() -> Value {
+    json!({
+        "client": {
+            "clientName": "WEB_REMIX",
+            "clientVersion": "1.20241120.01.00",
+            "hl": "ru",
+            "gl": "US"
+        }
+    })
+}
+
+fn parse_duration_str(s: &str) -> u64 {
+    let parts: Vec<&str> = s.trim().split(':').collect();
+    match parts.len() {
+        2 => {
+            let m = parts[0].parse::<u64>().unwrap_or(0);
+            let sec = parts[1].parse::<u64>().unwrap_or(0);
+            m * 60 + sec
+        }
+        3 => {
+            let h = parts[0].parse::<u64>().unwrap_or(0);
+            let m = parts[1].parse::<u64>().unwrap_or(0);
+            let sec = parts[2].parse::<u64>().unwrap_or(0);
+            h * 3600 + m * 60 + sec
+        }
+        _ => 0,
+    }
+}
+
+fn extract_runs_text(val: &Value) -> String {
+    val.get("runs")
+        .and_then(|r| r.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("")
+        })
+        .unwrap_or_default()
+}
+
+fn best_thumbnail(val: &Value) -> Option<String> {
+    let thumbs = val
+        .get("thumbnail")
+        .and_then(|t| t.get("musicThumbnailRenderer"))
+        .and_then(|m| m.get("thumbnail"))
+        .and_then(|t| t.get("thumbnails"))
+        .and_then(|a| a.as_array())?;
+
+    thumbs
+        .last()
+        .and_then(|t| t.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string())
+}
+
+fn parse_yt_renderer(renderer: &Value) -> Option<Track> {
+    let video_id = renderer
+        .get("playlistItemData")
+        .and_then(|p| p.get("videoId"))
+        .or_else(|| {
+            renderer
+                .get("overlay")
+                .and_then(|o| o.get("musicItemThumbnailOverlayRenderer"))
+                .and_then(|m| m.get("content"))
+                .and_then(|c| c.get("musicPlayButtonRenderer"))
+                .and_then(|b| b.get("playNavigationEndpoint"))
+                .and_then(|e| e.get("watchEndpoint"))
+                .and_then(|w| w.get("videoId"))
+        })
+        .and_then(|v| v.as_str())?
+        .to_string();
+
+    let flex = renderer.get("flexColumns").and_then(|f| f.as_array())?;
+    let title = flex
+        .first()
+        .and_then(|c| c.get("musicResponsiveListItemFlexColumnRenderer"))
+        .and_then(|r| r.get("text"))
+        .map(extract_runs_text)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Без названия".to_string());
+
+    let subtitle_raw = flex
+        .get(1)
+        .and_then(|c| c.get("musicResponsiveListItemFlexColumnRenderer"))
+        .and_then(|r| r.get("text"))
+        .map(extract_runs_text)
+        .unwrap_or_default();
+
+    let sub_parts: Vec<&str> = subtitle_raw.split(" • ").collect();
+    let artist = sub_parts
+        .first()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "YouTube Music".to_string());
+
+    let mut duration = 0;
+    if let Some(last) = sub_parts.last() {
+        if last.contains(':') {
+            duration = parse_duration_str(last);
+        }
+    }
+    if duration == 0 {
+        if let Some(fixed) = renderer.get("fixedColumns").and_then(|f| f.as_array()) {
+            let dur_str = fixed
+                .first()
+                .and_then(|c| c.get("musicResponsiveListItemFixedColumnRenderer"))
+                .and_then(|r| r.get("text"))
+                .map(extract_runs_text)
+                .unwrap_or_default();
+            duration = parse_duration_str(&dur_str);
+        }
+    }
+
+    let cover_url = best_thumbnail(renderer);
+
+    Some(Track {
+        id: video_id,
+        source: Source::Yt,
+        title,
+        artist,
+        album: None,
+        duration,
+        cover_url,
+        stream_url: None,
+        liked: false,
+        owner_id: None,
+        access_key: None,
+    })
+}
+
+fn collect_tracks_recursive(val: &Value, out: &mut Vec<Track>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if let Some(r) = map.get("musicResponsiveListItemRenderer") {
+                if let Some(t) = parse_yt_renderer(r) {
+                    if !out.iter().any(|existing| existing.id == t.id) {
+                        out.push(t);
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_tracks_recursive(v, out, limit);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_tracks_recursive(v, out, limit);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn parse_web_video_renderer(v: &Value) -> Option<Track> {
+    let video_id = v.get("videoId").and_then(|s| s.as_str())?.to_string();
+    let title = v
+        .get("title")
+        .map(extract_runs_text)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            v.get("title")
+                .and_then(|t| t.get("simpleText"))
+                .and_then(|s| s.as_str())
+                .map(|s| s.to_string())
+        })?;
+    let artist = v
+        .get("ownerText")
+        .or_else(|| v.get("shortBylineText"))
+        .map(extract_runs_text)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "YouTube".to_string());
+    let dur_str = v
+        .get("lengthText")
+        .and_then(|l| l.get("simpleText"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+    let duration = parse_duration_str(dur_str);
+    if duration == 0 {
+        // Skip livestreams without duration
+        return None;
+    }
+    let cover_url = v
+        .get("thumbnail")
+        .and_then(|t| t.get("thumbnails"))
+        .and_then(|a| a.as_array())
+        .and_then(|a| a.last())
+        .and_then(|t| t.get("url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+
+    Some(Track {
+        id: video_id,
+        source: Source::Yt,
+        title,
+        artist,
+        album: None,
+        duration,
+        cover_url,
+        stream_url: None,
+        liked: false,
+        owner_id: None,
+        access_key: None,
+    })
+}
+
+fn collect_web_videos_recursive(val: &Value, out: &mut Vec<Track>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if let Some(vr) = map.get("videoRenderer") {
+                if let Some(t) = parse_web_video_renderer(vr) {
+                    if !out.iter().any(|x| x.id == t.id) {
+                        out.push(t);
+                    }
+                }
+            }
+            for (_, v) in map {
+                collect_web_videos_recursive(v, out, limit);
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_web_videos_recursive(item, out, limit);
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn search_ytm_with_params(
+    query: &str,
+    params: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Track>> {
+    let client = build_client(proxy, YT_UA)?;
+    let mut body = json!({
+        "context": web_remix_context(),
+        "query": query
+    });
+    if let Some(p) = params {
+        body["params"] = json!(p);
+    }
+
+    let resp: Value = client
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&body)
+        .send()
+        .await?
+        .json()
+        .await?;
+
+    let mut tracks = Vec::new();
+    collect_tracks_recursive(&resp, &mut tracks, 25);
+    Ok(tracks)
+}
+
+async fn search_youtube_web(query: &str, proxy: &ProxyConfig) -> anyhow::Result<Vec<Track>> {
+    let client = build_client(proxy, YT_UA)?;
+    let body = json!({
+        "context": {
+            "client": {
+                "clientName": "WEB",
+                "clientVersion": "2.20250101.00.00",
+                "hl": "ru",
+                "gl": "RU"
+            }
+        },
+        "query": query
+    });
+    let resp: Value = client
+        .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Origin", "https://www.youtube.com")
+        .header("Referer", "https://www.youtube.com/")
+        .json(&body)
+        .send()
+        .await?
+        .json()
+        .await?;
+    let mut tracks = Vec::new();
+    collect_web_videos_recursive(&resp, &mut tracks, 20);
+    Ok(tracks)
+}
+
+pub async fn search(query: &str, proxy: &ProxyConfig) -> anyhow::Result<Vec<Track>> {
+    let (songs_res, web_res) = tokio::join!(
+        search_ytm_with_params(query, Some("EgWKAQIIAWoMEAMQBBAJEAoQBRAV"), proxy),
+        search_youtube_web(query, proxy)
+    );
+
+    let mut merged = Vec::new();
+    if let Ok(songs) = songs_res {
+        for t in songs {
+            if !merged.iter().any(|x: &Track| x.id == t.id) {
+                merged.push(t);
+            }
+        }
+    }
+    if let Ok(videos) = web_res {
+        for t in videos {
+            if !merged.iter().any(|x: &Track| x.id == t.id) {
+                merged.push(t);
+            }
+        }
+    }
+    if merged.is_empty() {
+        // Fallback to unfiltered YT Music search
+        if let Ok(all) = search_ytm_with_params(query, None, proxy).await {
+            merged.extend(all);
+        }
+    }
+    Ok(merged)
+}
+
+pub async fn get_charts(proxy: &ProxyConfig) -> anyhow::Result<Vec<Track>> {
+    let resp = yt_browse("FEmusic_charts", None, None, proxy).await?;
+    let mut tracks = Vec::new();
+    collect_tracks_recursive(&resp, &mut tracks, 30);
+    Ok(tracks)
+}
+
+pub async fn get_liked_songs(
+    cookie: &str,
+    sapisid: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Track>> {
+    let mut resp = yt_browse("FEmusic_liked_videos", Some(cookie), Some(sapisid), proxy).await?;
+    let mut tracks = Vec::new();
+    let limit = 250;
+    collect_tracks_recursive(&resp, &mut tracks, limit);
+
+    for _ in 0..2 {
+        if tracks.len() >= limit {
+            break;
+        }
+        let Some(token) = extract_continuation_token(&resp) else {
+            break;
+        };
+        let Ok(next_resp) = yt_browse_continuation(&token, Some(cookie), Some(sapisid), proxy).await
+        else {
+            break;
+        };
+        let prev_len = tracks.len();
+        collect_tracks_recursive(&next_resp, &mut tracks, limit);
+        if tracks.len() == prev_len {
+            break;
+        }
+        resp = next_resp;
+    }
+
+    Ok(tracks)
+}
+
+fn collect_playlists_recursive(val: &Value, out: &mut Vec<Playlist>) {
+    match val {
+        Value::Object(map) => {
+            if let Some(r) = map.get("musicTwoRowItemRenderer") {
+                let nav = r.get("navigationEndpoint");
+                let browse_id = nav
+                    .and_then(|n| n.get("browseEndpoint"))
+                    .and_then(|b| b.get("browseId"))
+                    .and_then(|id| id.as_str())
+                    .map(|s| s.to_string())
+                    .or_else(|| {
+                        nav.and_then(|n| n.get("watchPlaylistEndpoint"))
+                            .and_then(|w| w.get("playlistId"))
+                            .and_then(|id| id.as_str())
+                            .map(|s| {
+                                if s.starts_with("VL") || s.starts_with("RD") {
+                                    s.to_string()
+                                } else {
+                                    format!("VL{s}")
+                                }
+                            })
+                    })
+                    .or_else(|| {
+                        nav.and_then(|n| n.get("watchEndpoint"))
+                            .and_then(|w| w.get("playlistId"))
+                            .and_then(|id| id.as_str())
+                            .map(|s| {
+                                if s.starts_with("VL") || s.starts_with("RD") {
+                                    s.to_string()
+                                } else {
+                                    format!("VL{s}")
+                                }
+                            })
+                    });
+
+                if let Some(bid) = browse_id {
+                    if bid.starts_with("VL")
+                        || bid.starts_with("FEmusic_liked")
+                        || bid.starts_with("RD")
+                    {
+                        let title = r
+                            .get("title")
+                            .map(extract_runs_text)
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Плейлист".to_string());
+                        let subtitle = r
+                            .get("subtitle")
+                            .map(extract_runs_text)
+                            .unwrap_or_else(|| "YouTube Music".to_string());
+                        let cover_url = r
+                            .get("thumbnailRenderer")
+                            .and_then(|t| t.get("musicThumbnailRenderer"))
+                            .and_then(|m| m.get("thumbnail"))
+                            .and_then(|t| t.get("thumbnails"))
+                            .and_then(|a| a.as_array())
+                            .and_then(|a| a.last())
+                            .and_then(|t| t.get("url"))
+                            .and_then(|u| u.as_str())
+                            .map(|s| s.to_string());
+
+                        if !out.iter().any(|p| p.id == bid) {
+                            out.push(Playlist {
+                                id: bid,
+                                source: Source::Yt,
+                                title,
+                                subtitle: format!("YouTube Music • {subtitle}"),
+                                cover_url,
+                                track_count: None,
+                                owner_id: None,
+                                access_key: None,
+                            });
+                        }
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_playlists_recursive(v, out);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_playlists_recursive(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub async fn get_home_jams(
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Playlist>> {
+    let home_val = yt_browse("FEmusic_home", cookie, sapisid, proxy).await?;
+    let mut out = Vec::new();
+    collect_playlists_recursive(&home_val, &mut out);
+
+    if out.len() < 8 {
+        if let Some(tok) = extract_continuation_token(&home_val) {
+            if let Ok(next_val) = yt_browse_continuation(&tok, cookie, sapisid, proxy).await {
+                collect_playlists_recursive(&next_val, &mut out);
+            }
+        }
+    }
+
+    // Prioritize generated mixes / jams (RD... / VLRD...) first
+    out.sort_by_key(|p| {
+        let is_jam = p.id.starts_with("RD") || p.id.starts_with("VLRD");
+        if is_jam { 0 } else { 1 }
+    });
+
+    Ok(out)
+}
+
+pub async fn get_library_playlists(
+    cookie: &str,
+    sapisid: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Playlist>> {
+    let (home_res, liked_res) = tokio::join!(
+        yt_browse("FEmusic_home", Some(cookie), Some(sapisid), proxy),
+        yt_browse("FEmusic_liked_playlists", Some(cookie), Some(sapisid), proxy)
+    );
+    let mut out = Vec::new();
+    if let Ok(home_val) = home_res {
+        collect_playlists_recursive(&home_val, &mut out);
+    }
+    if let Ok(liked_val) = liked_res {
+        collect_playlists_recursive(&liked_val, &mut out);
+    }
+    Ok(out)
+}
+
+fn collect_next_tracks_recursive(val: &Value, out: &mut Vec<Track>, limit: usize) {
+    if out.len() >= limit {
+        return;
+    }
+    match val {
+        Value::Object(map) => {
+            if let Some(r) = map.get("playlistPanelVideoRenderer") {
+                if let Some(vid) = r.get("videoId").and_then(|v| v.as_str()) {
+                    let title = r
+                        .get("title")
+                        .map(extract_runs_text)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "Без названия".to_string());
+                    let artist = r
+                        .get("shortBylineText")
+                        .or_else(|| r.get("longBylineText"))
+                        .map(extract_runs_text)
+                        .unwrap_or_else(|| "YouTube Music".to_string());
+                    let dur_str = r
+                        .get("lengthText")
+                        .map(extract_runs_text)
+                        .unwrap_or_default();
+                    let duration = parse_duration_str(&dur_str);
+                    let cover_url = r
+                        .get("thumbnail")
+                        .and_then(|t| t.get("thumbnails"))
+                        .and_then(|a| a.as_array())
+                        .and_then(|a| a.last())
+                        .and_then(|t| t.get("url"))
+                        .and_then(|u| u.as_str())
+                        .map(|s| s.to_string());
+                    if !out.iter().any(|t| t.id == vid) {
+                        out.push(Track {
+                            id: vid.to_string(),
+                            source: Source::Yt,
+                            title,
+                            artist,
+                            album: None,
+                            duration,
+                            cover_url,
+                            stream_url: None,
+                            liked: false,
+                            owner_id: None,
+                            access_key: None,
+                        });
+                    }
+                }
+            }
+            for v in map.values() {
+                collect_next_tracks_recursive(v, out, limit);
+            }
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                collect_next_tracks_recursive(v, out, limit);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn parse_yt_playlist_input(input: &str) -> Option<(String, Option<String>)> {
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") || trimmed.contains("list=") {
+        let with_scheme = if trimmed.starts_with("http") {
+            trimmed.to_string()
+        } else {
+            format!("https://{trimmed}")
+        };
+        if let Ok(parsed) = url::Url::parse(&with_scheme) {
+            let mut list_id = None;
+            let mut vid_id = None;
+            for (k, v) in parsed.query_pairs() {
+                if k == "list" && !v.is_empty() {
+                    list_id = Some(v.into_owned());
+                } else if k == "v" && !v.is_empty() {
+                    vid_id = Some(v.into_owned());
+                }
+            }
+            if let Some(l) = list_id {
+                return Some((l, vid_id));
+            }
+        }
+    }
+    if trimmed.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') && trimmed.len() >= 10 {
+        return Some((trimmed.to_string(), None));
+    }
+    None
+}
+
+pub async fn import_custom_playlist(
+    input: &str,
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Playlist> {
+    let (list_id, _video_id) = parse_yt_playlist_input(input)
+        .ok_or_else(|| anyhow::anyhow!("Некорректная ссылка или ID плейлиста YouTube"))?;
+    let browse_id = if list_id.starts_with("VL") || list_id.starts_with("RD") {
+        list_id.clone()
+    } else {
+        format!("VL{list_id}")
+    };
+
+    let tracks = get_playlist_tracks(&browse_id, cookie, sapisid, proxy).await?;
+    if tracks.is_empty() {
+        anyhow::bail!("Плейлист пуст или недоступен");
+    }
+
+    let cover_url = tracks.first().and_then(|t| t.cover_url.clone());
+    let title = if list_id.starts_with("RD") {
+        format!("Джем: {}", tracks.first().map(|t| t.title.as_str()).unwrap_or("YouTube Mix"))
+    } else {
+        format!("YouTube · {}", &list_id[..list_id.len().min(14)])
+    };
+
+    Ok(Playlist {
+        id: browse_id,
+        source: Source::Yt,
+        title,
+        subtitle: format!("Импортирован ({} треков)", tracks.len()),
+        cover_url,
+        track_count: Some(tracks.len() as u32),
+        owner_id: None,
+        access_key: Some("custom".to_string()),
+    })
+}
+
+pub async fn get_playlist_tracks(
+    browse_id: &str,
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Track>> {
+    let mut tracks = Vec::new();
+    if !browse_id.starts_with("RD") {
+        if let Ok(resp) = yt_browse(browse_id, cookie, sapisid, proxy).await {
+            collect_tracks_recursive(&resp, &mut tracks, 100);
+            if !tracks.is_empty() {
+                return Ok(tracks);
+            }
+        }
+    }
+
+    // Fallback to youtubei/v1/next for generated mixes (RD... / RDTMAK...)
+    let playlist_id = browse_id.strip_prefix("VL").unwrap_or(browse_id);
+    let client = build_client(proxy, YT_UA)?;
+    let body = json!({
+        "context": web_remix_context(),
+        "playlistId": playlist_id
+    });
+    let mut req = client
+        .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&body);
+    if let Some(c) = cookie.filter(|s| !s.is_empty()) {
+        req = req.header("Cookie", c).header("X-Origin", "https://music.youtube.com");
+        if let Some(sap) = sapisid.filter(|s| !s.is_empty()) {
+            req = req.header("Authorization", build_sapisid_auth(sap));
+        }
+    }
+    let next_resp: Value = req.send().await?.json().await?;
+    collect_next_tracks_recursive(&next_resp, &mut tracks, 100);
+    Ok(tracks)
+}
+
+pub async fn resolve_stream_url(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<(String, String)> {
+    // 1. Fast path: direct ANDROID_VR InnerTube (~150ms, no Python/Node startup)
+    let ua = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
+    if let Ok(client) = build_client(proxy, ua) {
+        let body = json!({
+            "context": {
+                "client": {
+                    "clientName": "ANDROID_VR",
+                    "clientVersion": "1.60.19",
+                    "hl": "ru",
+                    "gl": "US"
+                }
+            },
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        if let Ok(res) = client
+            .post("https://music.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .json(&body)
+            .send()
+            .await
+        {
+            if let Ok(val) = res.json::<Value>().await {
+                let mut best_url: Option<(u64, String)> = None;
+                if let Some(formats) = val
+                    .get("streamingData")
+                    .and_then(|s| s.get("adaptiveFormats"))
+                    .and_then(|f| f.as_array())
+                {
+                    for fmt in formats {
+                        let mime = fmt.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
+                        if !mime.starts_with("audio/") {
+                            continue;
+                        }
+                        if let Some(url) = fmt.get("url").and_then(|u| u.as_str()) {
+                            let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+                            if best_url.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
+                                best_url = Some((bitrate, url.to_string()));
+                            }
+                        }
+                    }
+                }
+                if let Some((_, url)) = best_url {
+                    return Ok((url, ua.to_string()));
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: yt-dlp with node runtime for protected/ciphered streams
+    let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
+    let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
+
+    let mut cmd = tokio::process::Command::new(&ytdlp_bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    cmd.arg("-f")
+        .arg("bestaudio/best")
+        .arg("--print")
+        .arg("%(url)s")
+        .arg("--print")
+        .arg("%(http_headers.User-Agent)s")
+        .arg("--no-warnings")
+        .arg("--no-playlist")
+        .arg("--no-check-certificates")
+        .kill_on_drop(true);
+
+    if std::path::Path::new("/usr/bin/node").exists() {
+        cmd.arg("--js-runtimes").arg("node:/usr/bin/node");
+    }
+
+    if let Some(p) = crate::config::mpv_proxy_arg(proxy) {
+        if !p.is_empty() {
+            cmd.arg("--proxy").arg(p);
+        }
+    }
+
+    cmd.arg(&yt_url);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+
+    if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await {
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut lines = stdout.lines();
+            if let Some(stream_url) = lines.find(|l| l.starts_with("http")) {
+                let ua = lines
+                    .next()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && *s != "NA")
+                    .unwrap_or(YT_UA)
+                    .to_string();
+                return Ok((stream_url.trim().to_string(), ua));
+            }
+        }
+    }
+
+    anyhow::bail!("Не удалось получить аудиопоток YouTube Music (проверьте прокси)")
+}

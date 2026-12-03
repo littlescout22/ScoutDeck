@@ -1,0 +1,174 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Vk,
+    Yt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Track {
+    pub id: String,
+    pub source: Source,
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub duration: u64,
+    pub cover_url: Option<String>,
+    pub stream_url: Option<String>,
+    pub liked: bool,
+    pub owner_id: Option<i64>,
+    pub access_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Playlist {
+    pub id: String,
+    pub source: Source,
+    pub title: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub track_count: Option<u32>,
+    pub owner_id: Option<i64>,
+    pub access_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepeatMode {
+    Off,
+    All,
+    One,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayerSnapshot {
+    pub current_track: Option<Track>,
+    pub is_playing: bool,
+    pub is_buffering: bool,
+    pub position: f64,
+    pub duration: f64,
+    pub volume: f64,
+    pub shuffle: bool,
+    pub repeat: RepeatMode,
+    pub queue: Vec<Track>,
+    pub queue_index: Option<usize>,
+    pub sleep_remaining_sec: Option<u64>,
+}
+
+impl Default for PlayerSnapshot {
+    fn default() -> Self {
+        Self {
+            current_track: None,
+            is_playing: false,
+            is_buffering: false,
+            position: 0.0,
+            duration: 0.0,
+            volume: 85.0,
+            shuffle: false,
+            repeat: RepeatMode::Off,
+            queue: Vec::new(),
+            queue_index: None,
+            sleep_remaining_sec: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyMode {
+    System,
+    Direct,
+    Custom,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    pub mode: ProxyMode,
+    pub url: String,
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::System,
+            url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProxiesConfig {
+    pub vk: ProxyConfig,
+    pub yt: ProxyConfig,
+}
+
+impl Default for ProxiesConfig {
+    fn default() -> Self {
+        Self {
+            vk: ProxyConfig {
+                mode: ProxyMode::Direct,
+                url: String::new(),
+            },
+            yt: ProxyConfig {
+                mode: ProxyMode::System,
+                url: String::new(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub vk_token: Option<String>,
+    pub vk_cookie: Option<String>,
+    pub vk_user_id: Option<i64>,
+    pub yt_cookie: Option<String>,
+    pub yt_sapisid: Option<String>,
+    pub proxies: ProxiesConfig,
+    pub minimize_to_tray: bool,
+    pub volume: f64,
+    pub theme: String,
+    pub accent_color: String,
+    pub deck_visual: String,
+    pub spin_vinyl: bool,
+    pub game_mode: bool,
+    pub global_hotkeys: bool,
+    pub normalize_audio: bool,
+    pub eq_preset: String,
+    pub eq_bands: Vec<f64>,
+    pub cache_tracks: bool,
+    pub cache_max_mb: u64,
+    pub offline_dir: Option<String>,
+    pub custom_yt_playlists: Vec<Playlist>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            vk_token: None,
+            vk_cookie: None,
+            vk_user_id: None,
+            yt_cookie: None,
+            yt_sapisid: None,
+            proxies: ProxiesConfig::default(),
+            minimize_to_tray: false,
+            volume: 85.0,
+            theme: "obsidian".to_string(),
+            accent_color: "#e5a95c".to_string(),
+            deck_visual: "vinyl".to_string(),
+            spin_vinyl: true,
+            game_mode: false,
+            global_hotkeys: false,
+            normalize_audio: false,
+            eq_preset: "flat".to_string(),
+            eq_bands: vec![0.0; 10],
+            cache_tracks: true,
+            cache_max_mb: 1024,
+            offline_dir: None,
+            custom_yt_playlists: Vec::new(),
+        }
+    }
+}

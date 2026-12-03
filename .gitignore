@@ -1,7 +1,8 @@
 src-tauri/target/
 src-tauri/gen/
+src-tauri/resources/bin/
 pkg/
-src/
+/src/
 *.pkg.tar.zst
 *.log
 .DS_Store
