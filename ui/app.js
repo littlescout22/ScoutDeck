@@ -1655,6 +1655,21 @@ btnVkChip.addEventListener('click', () => {
 
 // Custom Window Controls
 const appWin = window.__TAURI__?.window?.getCurrentWindow?.();
+let isMiniMode = false;
+document.getElementById('btn-mini-mode')?.addEventListener('click', async () => {
+  isMiniMode = !isMiniMode;
+  document.body.classList.toggle('mini-mode', isMiniMode);
+  const btn = document.getElementById('btn-mini-mode');
+  if (btn) {
+    btn.textContent = isMiniMode ? '⊞' : '⊡';
+    btn.title = isMiniMode ? 'Развернуть полный режим' : 'Мини-плеер (только дека)';
+  }
+  try {
+    await invoke('set_mini_mode', { mini: isMiniMode });
+  } catch (e) {
+    console.error(e);
+  }
+});
 document.getElementById('win-min')?.addEventListener('click', () => appWin?.minimize());
 document.getElementById('win-max')?.addEventListener('click', () => appWin?.toggleMaximize());
 document.getElementById('win-close')?.addEventListener('click', () => appWin?.close());
@@ -2301,8 +2316,10 @@ async function runAutoInstallUpdate(btnEl, defaultText) {
         btnEl.textContent = defaultText;
       }
     }
-  } else {
-    window.open(latestUpdateInfo.html_url, '_blank');
+  } else if (latestUpdateInfo.html_url) {
+    invoke('open_external_url', { url: latestUpdateInfo.html_url }).catch(() => {
+      window.open(latestUpdateInfo.html_url, '_blank');
+    });
   }
 }
 

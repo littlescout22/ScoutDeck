@@ -922,7 +922,11 @@ html[data-game-mode="true"] * {
   cursor: pointer;
 }
 
-.seek-slider { flex: 1; }
+.seek-slider {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
 
 .slider::-webkit-slider-thumb {
   -webkit-appearance: none;
@@ -1828,12 +1832,16 @@ html[data-theme="minimal-zen"] .vinyl-spindle {
 }
 html[data-theme="minimal-zen"] .deck-meta {
   text-align: left;
-  width: 220px;
+  width: 150px;
   flex-shrink: 0;
+}
+html[data-theme="minimal-zen"] .deck-mode-btn {
+  padding: 4px 8px;
+  font-size: 11px;
 }
 html[data-theme="minimal-zen"] .deck-meta h2 { font-size: 14px; margin-top: 2px; }
 html[data-theme="minimal-zen"] .deck-meta p { font-size: 11.5px; }
-html[data-theme="minimal-zen"] .deck-controls { width: auto; gap: 6px; }
+html[data-theme="minimal-zen"] .deck-controls { width: auto; gap: 6px; flex-shrink: 0; }
 html[data-theme="minimal-zen"] .play-orb {
   width: 40px;
   height: 40px;
@@ -1854,12 +1862,15 @@ html[data-theme="minimal-zen"] .secondary-btn {
 html[data-theme="minimal-zen"] .glass-icon-btn {
   border-radius: 6px;
 }
-html[data-theme="minimal-zen"] .deck-progress { flex: 1; max-width: 340px; }
+html[data-theme="minimal-zen"] .deck-progress { flex: 1; min-width: 140px; max-width: 340px; overflow: hidden; }
 html[data-theme="minimal-zen"] .deck-bottom-tools {
   width: auto;
+  flex-shrink: 0;
   border-top: none;
   padding-top: 0;
 }
+html[data-theme="minimal-zen"] .volume-wrap { flex: 0 0 auto; }
+html[data-theme="minimal-zen"] .volume-slider { width: 64px; min-width: 64px; }
 
 /* Retro CRT: Chunky 80s Hardware Cassette Deck + Amber CRT Bevels */
 html[data-theme="retro"] .top-dock {
@@ -1954,12 +1965,16 @@ html[data-theme="retro"] .vinyl-label {
 html[data-theme="retro"] .vinyl-spindle { width: 5px; height: 5px; }
 html[data-theme="retro"] .deck-meta {
   text-align: left;
-  width: 220px;
+  width: 150px;
   flex-shrink: 0;
+}
+html[data-theme="retro"] .deck-mode-btn {
+  padding: 4px 8px;
+  font-size: 11px;
 }
 html[data-theme="retro"] .deck-meta h2 { font-size: 13.5px; margin-top: 2px; }
 html[data-theme="retro"] .deck-meta p { font-size: 11px; }
-html[data-theme="retro"] .deck-controls { width: auto; gap: 6px; }
+html[data-theme="retro"] .deck-controls { width: auto; gap: 6px; flex-shrink: 0; }
 html[data-theme="retro"] .play-orb {
   width: 40px;
   height: 40px;
@@ -1967,12 +1982,15 @@ html[data-theme="retro"] .play-orb {
   background: var(--accent);
   color: #12100b;
 }
-html[data-theme="retro"] .deck-progress { flex: 1; max-width: 340px; }
+html[data-theme="retro"] .deck-progress { flex: 1; min-width: 140px; max-width: 340px; overflow: hidden; }
 html[data-theme="retro"] .deck-bottom-tools {
   width: auto;
+  flex-shrink: 0;
   border-top: none;
   padding-top: 0;
 }
+html[data-theme="retro"] .volume-wrap { flex: 0 0 auto; }
+html[data-theme="retro"] .volume-slider { width: 64px; min-width: 64px; }
 
 
 /* Rich Home Recommendations & YouTube Jams Shelf */
@@ -2404,4 +2422,116 @@ html[data-theme="minecraft"] .brand-name::after {
   content: " [MC]";
   color: #80ff20;
   font-size: 11px;
+}
+
+/* Minimalist Mini-Player Mode (placed after all theme overrides) */
+html[data-theme] body.mini-mode .brand,
+html[data-theme] body.mini-mode .nav-capsule,
+html[data-theme] body.mini-mode .stage-main {
+  display: none !important;
+}
+html[data-theme] body.mini-mode .top-dock {
+  height: 52px;
+  justify-content: flex-end;
+  padding: 10px 14px 4px;
+}
+html[data-theme] body.mini-mode .top-actions {
+  gap: 5px;
+}
+html[data-theme] body.mini-mode .service-chip {
+  padding: 5px 8px;
+  gap: 5px;
+  font-size: 11px;
+}
+html[data-theme] body.mini-mode .win-controls {
+  gap: 4px;
+  margin-left: 2px;
+}
+html[data-theme] body.mini-mode .win-btn {
+  width: 26px;
+  height: 26px;
+  font-size: 11px;
+}
+html[data-theme] body.mini-mode #btn-mini-mode {
+  color: var(--accent);
+}
+html[data-theme] body.mini-mode .workspace {
+  height: calc(100vh - 52px);
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+  padding: 6px 14px 14px;
+  gap: 0;
+}
+html[data-theme] body.mini-mode .vinyl-deck {
+  grid-column: 1;
+  grid-row: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  max-width: 100%;
+  padding: 18px 18px 16px;
+  gap: 10px;
+}
+html[data-theme] body.mini-mode .deck-stage {
+  width: 100%;
+  height: 220px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+}
+html[data-theme] body.mini-mode .turntable-wrap {
+  width: 210px;
+  height: 210px;
+  margin: 0 auto;
+}
+html[data-theme] body.mini-mode .tonearm {
+  display: block;
+}
+html[data-theme] body.mini-mode .vinyl-platter {
+  width: 204px;
+  height: 204px;
+}
+html[data-theme] body.mini-mode .vinyl-disc {
+  width: 194px;
+  height: 194px;
+}
+html[data-theme] body.mini-mode .vinyl-label {
+  width: 82px;
+  height: 82px;
+  border-width: 2px;
+}
+html[data-theme] body.mini-mode .vinyl-spindle {
+  width: 10px;
+  height: 10px;
+}
+html[data-theme] body.mini-mode .deck-meta {
+  width: 100%;
+  text-align: center;
+}
+html[data-theme] body.mini-mode .deck-meta h2 {
+  font-size: 17px;
+  margin-top: 8px;
+}
+html[data-theme] body.mini-mode .deck-meta p {
+  font-size: 13px;
+}
+html[data-theme] body.mini-mode .deck-controls {
+  width: 100%;
+  justify-content: center;
+  gap: 12px;
+}
+html[data-theme] body.mini-mode .play-orb {
+  width: 54px;
+  height: 54px;
+}
+html[data-theme] body.mini-mode .deck-progress {
+  width: 100%;
+  max-width: 100%;
+  flex: none;
+}
+html[data-theme] body.mini-mode .deck-bottom-tools {
+  width: 100%;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }

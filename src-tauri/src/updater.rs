@@ -161,15 +161,22 @@ pub async fn download_and_install_update(
         tokio::fs::write(&installer_path, &bytes).await?;
 
         let current_exe = std::env::current_exe()?;
-        let inst = installer_path.to_string_lossy();
-        let exe = current_exe.to_string_lossy();
+        let inst_raw = installer_path.to_string_lossy();
+        let exe_raw = current_exe.to_string_lossy();
+        // Strip Windows \\?\ UNC prefix so cmd/start never fails with "Cannot find \\"
+        let inst = inst_raw.strip_prefix(r"\\?\").unwrap_or(&inst_raw);
+        let exe = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
 
-        // Silent NSIS update (/S) + automatic relaunch after installer finishes
-        let script = format!(
-            "ping -n 2 127.0.0.1 >nul & \"{inst}\" /S & del /f /q \"{inst}\" & start \"\" \"{exe}\""
+        let bat_path = std::env::temp_dir().join("scoutdeck_update.bat");
+        let bat_content = format!(
+            "@echo off\r\nping -n 2 127.0.0.1 >nul\r\n\"{inst}\" /S\r\ndel /f /q \"{inst}\"\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n"
         );
+        tokio::fs::write(&bat_path, bat_content.as_bytes()).await?;
+
+        let bat_raw = bat_path.to_string_lossy();
+        let bat = bat_raw.strip_prefix(r"\\?\").unwrap_or(&bat_raw);
         std::process::Command::new("cmd")
-            .args(["/C", &script])
+            .args(["/C", bat])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()?;
 
@@ -231,5 +238,12 @@ mod tests {
             assets[1].browser_download_url,
             "https://github.com/littlescout22/ScoutDeck/releases/download/v2.0.6/ScoutDeck_2.0.6_x64-setup.exe"
         );
+    }
+
+    #[test]
+    fn test_strip_unc_prefix() {
+        let raw = r"\\?\C:\Users\Test\AppData\Local\ScoutDeck\ScoutDeck.exe";
+        let clean = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+        assert_eq!(clean, r"C:\Users\Test\AppData\Local\ScoutDeck\ScoutDeck.exe");
     }
 }

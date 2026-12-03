@@ -1528,6 +1528,46 @@ async fn install_update(download_url: String, app: AppHandle) -> Result<(), Stri
 }
 
 #[tauri::command]
+async fn open_external_url(url: String) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(&url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(windows)]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_mini_mode(mini: bool, window: tauri::WebviewWindow) -> Result<(), String> {
+    if mini {
+        let _ = window.unmaximize();
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(360.0, 620.0)))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_size(tauri::LogicalSize::new(380.0, 740.0))
+            .map_err(|e| e.to_string())?;
+    } else {
+        window
+            .set_min_size(Some(tauri::LogicalSize::new(1080.0, 640.0)))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_size(tauri::LogicalSize::new(1240.0, 820.0))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     if let Some(existing) = app.get_webview_window("vk-auth") {
         let _ = existing.set_focus();
@@ -2229,7 +2269,9 @@ fn main() {
             open_yt_login,
             logout_yt,
             check_for_update,
-            install_update
+            install_update,
+            open_external_url,
+            set_mini_mode
         ])
         .build(tauri::generate_context!())
         .expect("error while building ScoutDeck")
