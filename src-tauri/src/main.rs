@@ -1565,6 +1565,15 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
 
     let st_poll = state.inner().clone();
     let app_poll = app.clone();
+    let vk_urls: Vec<url::Url> = [
+        "https://m.vk.ru",
+        "https://vk.ru",
+        "https://m.vk.com",
+        "https://vk.com",
+    ]
+    .iter()
+    .filter_map(|u| u.parse().ok())
+    .collect();
 
     tauri::async_runtime::spawn(async move {
         loop {
@@ -1572,7 +1581,31 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
             let Some(w) = app_poll.get_webview_window("vk-auth") else {
                 break;
             };
-            if let Some(cookie_str) = vkmusic::read_webkit_vk_cookies() {
+
+            // Cross-platform cookie extraction (WebView2 on Windows + WebKitGTK on Linux)
+            let mut map = std::collections::BTreeMap::<String, String>::new();
+            for u in &vk_urls {
+                if let Ok(cookies) = w.cookies_for_url(u.clone()) {
+                    for c in cookies {
+                        if !c.value().is_empty() {
+                            map.insert(c.name().to_string(), c.value().to_string());
+                        }
+                    }
+                }
+            }
+
+            let cookie_opt = if map.contains_key("remixsid") || map.contains_key("remixnsid") {
+                Some(
+                    map.iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+            } else {
+                vkmusic::read_webkit_vk_cookies()
+            };
+
+            if let Some(cookie_str) = cookie_opt {
                 let proxy = st_poll.config.read().await.proxies.vk.clone();
                 if let Ok((tok, uid)) = vkmusic::fetch_web_token(&cookie_str, &proxy).await {
                     {
