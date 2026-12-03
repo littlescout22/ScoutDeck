@@ -390,10 +390,21 @@ html[data-theme="liquid-glass"] .ambient-orbs {
   font-size: 13.5px;
 }
 
-.filter-segment, .seg-control, .seg-group {
+.filter-segment {
   display: inline-flex;
   flex-wrap: nowrap;
   flex-shrink: 0;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--seg-radius);
+  padding: 3px;
+  gap: 3px;
+}
+
+.seg-control, .seg-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  max-width: 100%;
   background: var(--card-bg);
   border: 1px solid var(--border);
   border-radius: var(--seg-radius);
@@ -1191,64 +1202,36 @@ html[data-game-mode="true"] * {
   margin-bottom: 20px;
 }
 
-@media (max-width: 920px) {
+@media (max-width: 1180px) {
   .top-dock {
-    padding: 10px 12px 6px;
+    padding: 10px 14px 6px;
     gap: 8px;
   }
   .brand-name {
-    display: none;
+    font-size: 14px;
+  }
+  .nav-capsule {
+    gap: 2px;
   }
   .nav-tab {
-    padding: 6px 10px;
+    padding: 6px 8px;
     font-size: 12px;
   }
   .service-chip {
     padding: 6px 9px;
+    gap: 5px;
     font-size: 11.5px;
   }
-  .mobile-pane-btn {
-    display: inline-flex;
-  }
   .workspace {
-    grid-template-columns: 1fr;
-    padding: 8px 12px 14px;
-  }
-  .workspace:not(.show-deck) .vinyl-deck {
-    display: none;
-  }
-  .workspace.show-deck .stage-main {
-    display: none;
-  }
-  .vinyl-deck {
-    max-width: 460px;
-    width: 100%;
-    margin: 0 auto;
+    grid-template-columns: 1fr 315px;
+    gap: 12px;
+    padding: 8px 14px 14px;
   }
 }
 
 @media (max-width: 760px) {
   .widgets-grid {
     grid-template-columns: 1fr;
-  }
-}
-
-@media (max-width: 620px) {
-  .stage-toolbar {
-    flex-wrap: wrap;
-    padding: 10px 12px;
-    gap: 8px;
-  }
-  .search-capsule {
-    flex: 1 1 100%;
-  }
-  .filter-segment {
-    width: 100%;
-    justify-content: center;
-  }
-  .filter-segment .seg-btn {
-    flex: 1;
-    text-align: center;
   }
 }
 

@@ -1507,17 +1507,8 @@ function renderEqualizer() {
   });
 }
 
-function setMobilePane(showDeck) {
-  const ws = document.querySelector('.workspace');
-  const lbl = document.getElementById('mobile-pane-label');
-  if (!ws) return;
-  ws.classList.toggle('show-deck', showDeck);
-  if (lbl) lbl.textContent = showDeck ? '☰ Список' : '🎵 Плеер';
-}
-
 function switchView(view) {
   currentView = view;
-  setMobilePane(false);
   document.querySelectorAll('.nav-tab').forEach((b) => {
     b.classList.toggle('active', b.dataset.view === view);
   });
@@ -1637,18 +1628,6 @@ function applySnapshot(snap) {
 }
 
 // Event Listeners
-document.getElementById('btn-mobile-pane')?.addEventListener('click', () => {
-  const ws = document.querySelector('.workspace');
-  setMobilePane(!ws?.classList.contains('show-deck'));
-});
-
-document.querySelector('.nav-capsule')?.addEventListener('wheel', (e) => {
-  if (Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
-    e.currentTarget.scrollLeft += e.deltaY;
-    e.preventDefault();
-  }
-}, { passive: false });
-
 document.querySelectorAll('.nav-tab').forEach((btn) => {
   btn.addEventListener('click', () => switchView(btn.dataset.view));
 });
