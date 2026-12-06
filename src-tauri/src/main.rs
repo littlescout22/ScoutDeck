@@ -5,7 +5,6 @@ mod config;
 mod lyrics;
 mod models;
 mod mpris;
-mod overlay_api;
 mod player;
 mod tray;
 mod updater;
@@ -2331,7 +2330,6 @@ fn main() {
 
             // Minimize to tray or quit cleanly on close
             let st_win = state.clone();
-            overlay_api::spawn(state.clone());
             if let Some(main_win) = app.get_webview_window("main") {
                 let win_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
