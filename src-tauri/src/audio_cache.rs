@@ -1,6 +1,6 @@
 use crate::config::mpv_proxy_arg;
-use crate::models::{Playlist, ProxyConfig, ProxyMode, Source, Track};
-use reqwest::{Client, Proxy};
+use crate::models::{Playlist, ProxyConfig, Source, Track};
+use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::fs;
@@ -109,24 +109,12 @@ pub fn remove_cached_track(track: &Track) -> anyhow::Result<bool> {
 }
 
 fn build_download_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result<Client> {
-    let mut builder = Client::builder()
+    let builder = Client::builder()
         .user_agent(user_agent)
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(300))
         .cookie_store(true);
-
-    match proxy_cfg.mode {
-        ProxyMode::Direct => {
-            builder = builder.no_proxy();
-        }
-        ProxyMode::Custom => {
-            let trimmed = proxy_cfg.url.trim();
-            if !trimmed.is_empty() {
-                builder = builder.proxy(Proxy::all(trimmed)?);
-            }
-        }
-        ProxyMode::System => {}
-    }
+    let builder = crate::config::apply_proxy_to_builder(builder, proxy_cfg)?;
     Ok(builder.build()?)
 }
 

@@ -1,5 +1,5 @@
 use crate::models::{AppConfig, Playlist, ProxyConfig, ProxyMode, RepeatMode, Track};
-use reqwest::{Client, Proxy};
+use reqwest::{Client, ClientBuilder, Proxy};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -71,13 +71,53 @@ pub fn save_session(sess: &LastSession) -> anyhow::Result<()> {
 
 static CLIENT_CACHE: OnceLock<Mutex<HashMap<String, Client>>> = OnceLock::new();
 
+pub fn normalize_proxy_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.contains("://") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("socks5h://{trimmed}"))
+    }
+}
+
+pub fn effective_proxy_url(proxy_cfg: &ProxyConfig) -> Option<String> {
+    match proxy_cfg.mode {
+        ProxyMode::Warp => crate::warp_manager::socks_url(),
+        ProxyMode::Custom => normalize_proxy_url(&proxy_cfg.url),
+        ProxyMode::Direct | ProxyMode::System => None,
+    }
+}
+
+pub fn apply_proxy_to_builder(
+    mut builder: ClientBuilder,
+    proxy_cfg: &ProxyConfig,
+) -> anyhow::Result<ClientBuilder> {
+    match proxy_cfg.mode {
+        ProxyMode::Direct => {
+            builder = builder.no_proxy();
+        }
+        ProxyMode::System => {}
+        ProxyMode::Warp | ProxyMode::Custom => {
+            if let Some(url) = effective_proxy_url(proxy_cfg) {
+                builder = builder.proxy(Proxy::all(&url)?);
+            }
+        }
+    }
+    Ok(builder)
+}
+
 pub fn build_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result<Client> {
     let mode_tag = match proxy_cfg.mode {
+        ProxyMode::Warp => "warp",
         ProxyMode::Direct => "direct",
         ProxyMode::Custom => "custom",
         ProxyMode::System => "system",
     };
-    let key = format!("{mode_tag}|{}|{user_agent}", proxy_cfg.url.trim());
+    let resolved = effective_proxy_url(proxy_cfg).unwrap_or_default();
+    let key = format!("{mode_tag}|{resolved}|{user_agent}");
     let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(existing) = guard.get(&key) {
@@ -85,23 +125,11 @@ pub fn build_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result
         }
     }
 
-    let mut builder = Client::builder()
+    let builder = Client::builder()
         .user_agent(user_agent)
         .timeout(Duration::from_secs(20))
         .cookie_store(true);
-
-    match proxy_cfg.mode {
-        ProxyMode::Direct => {
-            builder = builder.no_proxy();
-        }
-        ProxyMode::Custom => {
-            let trimmed = proxy_cfg.url.trim();
-            if !trimmed.is_empty() {
-                builder = builder.proxy(Proxy::all(trimmed)?);
-            }
-        }
-        ProxyMode::System => {}
-    }
+    let builder = apply_proxy_to_builder(builder, proxy_cfg)?;
 
     let client = builder.build()?;
     if let Ok(mut guard) = cache.lock() {
@@ -116,15 +144,12 @@ pub fn build_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result
 pub fn mpv_proxy_arg(proxy_cfg: &ProxyConfig) -> Option<String> {
     match proxy_cfg.mode {
         ProxyMode::Direct => Some(String::new()),
-        ProxyMode::Custom => {
-            let trimmed = proxy_cfg.url.trim();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed.to_string())
-            }
-        }
         ProxyMode::System => None,
+        ProxyMode::Warp => crate::warp_manager::warp_http_bridge_url()
+            .or_else(|| crate::warp_manager::socks_url().map(|u| u.replace("socks5h://", "socks5://"))),
+        ProxyMode::Custom => {
+            effective_proxy_url(proxy_cfg).map(|u| u.replace("socks5h://", "socks5://"))
+        }
     }
 }
 

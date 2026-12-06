@@ -75,12 +75,14 @@ impl Default for PlayerSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ProxyMode {
     System,
-    Direct,
+    Warp,
     Custom,
+    #[serde(other)]
+    Direct,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,7 +94,7 @@ pub struct ProxyConfig {
 impl Default for ProxyConfig {
     fn default() -> Self {
         Self {
-            mode: ProxyMode::System,
+            mode: ProxyMode::Direct,
             url: String::new(),
         }
     }
@@ -112,11 +114,18 @@ impl Default for ProxiesConfig {
                 url: String::new(),
             },
             yt: ProxyConfig {
-                mode: ProxyMode::System,
+                mode: ProxyMode::Direct,
                 url: String::new(),
             },
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarpSavedProfile {
+    pub http2: bool,
+    pub sni: Option<String>,
+    pub endpoint: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -147,6 +156,8 @@ pub struct AppConfig {
     pub autostart: bool,
     #[serde(default = "default_bg_effect")]
     pub bg_effect: String,
+    #[serde(default)]
+    pub warp_profile: Option<WarpSavedProfile>,
 }
 
 fn default_bg_effect() -> String {
@@ -179,6 +190,7 @@ impl Default for AppConfig {
             custom_yt_playlists: Vec::new(),
             autostart: false,
             bg_effect: default_bg_effect(),
+            warp_profile: None,
         }
     }
 }

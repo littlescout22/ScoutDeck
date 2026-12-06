@@ -5,10 +5,12 @@ mod config;
 mod lyrics;
 mod models;
 mod mpris;
+mod overlay_api;
 mod player;
 mod tray;
 mod updater;
 mod vkmusic;
+mod warp_manager;
 mod ytmusic;
 
 use crate::config::{load_config, load_session, mpv_proxy_arg, save_config, save_session, LastSession};
@@ -40,6 +42,7 @@ struct AppState {
     mpv: MpvEngine,
     mpris: Arc<Mutex<Option<MprisServer>>>,
     tray: TrayHandle,
+    warp: Arc<warp_manager::WarpManager>,
     app_handle: AppHandle,
 }
 
@@ -601,21 +604,64 @@ async fn get_config(state: State<'_, Arc<AppState>>) -> Result<AppConfig, String
 }
 
 #[tauri::command]
+async fn get_warp_status(
+    state: State<'_, Arc<AppState>>,
+) -> Result<warp_manager::WarpStatus, String> {
+    Ok(state.warp.get_status().await)
+}
+
+#[tauri::command]
+async fn get_warp_logs(state: State<'_, Arc<AppState>>) -> Result<Vec<String>, String> {
+    Ok(state.warp.get_logs())
+}
+
+#[tauri::command]
+async fn reset_warp_config(
+    state: State<'_, Arc<AppState>>,
+) -> Result<warp_manager::WarpStatus, String> {
+    state.warp.reset_config(Some(&state.app_handle)).await?;
+    {
+        let mut cfg = state.config.write().await;
+        cfg.warp_profile = None;
+        let _ = save_config(&cfg);
+    }
+    Ok(state.warp.get_status().await)
+}
+
+#[tauri::command]
 async fn save_app_config(
     new_cfg: AppConfig,
     state: State<'_, Arc<AppState>>,
-) -> Result<(), String> {
+) -> Result<warp_manager::WarpStatus, String> {
     state.mpv.send(MpvCmd::SetAf {
         bands: new_cfg.eq_bands.clone(),
         normalize: new_cfg.normalize_audio,
     });
     audio_cache::set_offline_dir_override(new_cfg.offline_dir.as_deref());
+    let saved_prof = new_cfg.warp_profile.clone();
     {
         let mut cfg = state.config.write().await;
         *cfg = new_cfg.clone();
     }
+    state.stream_cache.write().await.clear();
     save_config(&new_cfg).map_err(|e| e.to_string())?;
-    Ok(())
+
+    if new_cfg.proxies.yt.mode == crate::models::ProxyMode::Warp {
+        let fb = crate::config::normalize_proxy_url(&new_cfg.proxies.yt.url);
+        if let Some(working_prof) = state
+            .warp
+            .ensure_running(Some(&state.app_handle), fb.as_deref(), saved_prof.as_ref())
+            .await?
+        {
+            let mut cfg = state.config.write().await;
+            cfg.warp_profile = Some(working_prof);
+            let _ = save_config(&cfg);
+        }
+    } else {
+        state.warp.stop(Some(&state.app_handle)).await;
+    }
+
+    Ok(state.warp.get_status().await)
 }
 
 #[tauri::command]
@@ -1922,6 +1968,7 @@ fn main() {
             let config_arc = Arc::new(RwLock::new(cfg));
             let mpris_holder = Arc::new(Mutex::new(None));
             let tray = TrayHandle::spawn(mpris_tx.clone());
+            let warp = warp_manager::WarpManager::new();
 
             let state = Arc::new(AppState {
                 config: config_arc,
@@ -1939,10 +1986,40 @@ fn main() {
                 mpv,
                 mpris: mpris_holder.clone(),
                 tray,
+                warp: warp.clone(),
                 app_handle: app_handle.clone(),
             });
 
             app.manage(state.clone());
+
+            // Start built-in Cloudflare WARP (usque) in background if enabled
+            let st_warp = state.clone();
+            tauri::async_runtime::spawn(async move {
+                let (yt_cfg, saved_prof) = {
+                    let g = st_warp.config.read().await;
+                    (g.proxies.yt.clone(), g.warp_profile.clone())
+                };
+                if yt_cfg.mode == crate::models::ProxyMode::Warp {
+                    let fb = crate::config::normalize_proxy_url(&yt_cfg.url);
+                    match st_warp
+                        .warp
+                        .ensure_running(
+                            Some(&st_warp.app_handle),
+                            fb.as_deref(),
+                            saved_prof.as_ref(),
+                        )
+                        .await
+                    {
+                        Ok(Some(working_prof)) => {
+                            let mut cfg = st_warp.config.write().await;
+                            cfg.warp_profile = Some(working_prof);
+                            let _ = save_config(&cfg);
+                        }
+                        Ok(None) => {}
+                        Err(e) => eprintln!("[warp_manager] failed to start: {e}"),
+                    }
+                }
+            });
 
             // Background offline download queue worker
             let st_dl = state.clone();
@@ -2254,6 +2331,7 @@ fn main() {
 
             // Minimize to tray or quit cleanly on close
             let st_win = state.clone();
+            overlay_api::spawn(state.clone());
             if let Some(main_win) = app.get_webview_window("main") {
                 let win_clone = main_win.clone();
                 main_win.on_window_event(move |event| {
@@ -2329,13 +2407,17 @@ fn main() {
             install_update,
             open_external_url,
             set_mini_mode,
-            set_autostart
+            set_autostart,
+            get_warp_status,
+            get_warp_logs,
+            reset_warp_config
         ])
         .build(tauri::generate_context!())
         .expect("error while building ScoutDeck")
         .run(|app_handle, event| {
             if let tauri::RunEvent::Exit = event {
                 if let Some(st) = app_handle.try_state::<Arc<AppState>>() {
+                    st.warp.kill_child();
                     st.mpv.force_kill();
                 }
             }

@@ -1139,6 +1139,25 @@ function proxySegmentHtml(idPrefix, currentMode) {
   `;
 }
 
+function ytProxySegmentHtml(idPrefix, currentMode) {
+  const normalized = currentMode === 'warp' || currentMode === 'custom' ? currentMode : 'direct';
+  const opts = [
+    ['direct', 'Прямой'],
+    ['warp', 'Встроенный WARP (для Крыма и жестких блокировок)'],
+    ['custom', 'Свой SOCKS5 прокси']
+  ];
+  return `
+    <div class="seg-control" id="${idPrefix}-seg" style="flex-wrap:wrap;">
+      ${opts
+        .map(
+          ([val, label]) =>
+            `<button type="button" class="seg-btn ${normalized === val ? 'active' : ''}" data-val="${val}">${label}</button>`
+        )
+        .join('')}
+    </div>
+  `;
+}
+
 async function renderSettings() {
   const renderId = ++activeRenderSeq;
   appConfig = await invoke('get_config');
@@ -1149,7 +1168,8 @@ async function renderSettings() {
   let selectedAccent = appConfig.accent_color || '#e5a95c';
   let selectedDeckVisual = appConfig.deck_visual || 'vinyl';
   let selectedBgEffect = appConfig.bg_effect || 'orbs';
-  let ytMode = appConfig.proxies.yt.mode || 'system';
+  let ytMode = appConfig.proxies.yt.mode || 'direct';
+  if (ytMode !== 'warp' && ytMode !== 'custom') ytMode = 'direct';
   let vkMode = appConfig.proxies.vk.mode || 'direct';
 
   const accents = [
@@ -1244,19 +1264,31 @@ async function renderSettings() {
       </div>
 
       <div class="card">
-        <h3>Туннели и прокси (для обхода корп-фильтров)</h3>
-        <p class="section-sub" style="margin-bottom:12px;">Формат: <code>socks5://127.0.0.1:1080</code> или <code>http://127.0.0.1:2080</code></p>
+        <h3>Раздельный роутинг (VK напрямую / YouTube через WARP)</h3>
+        <p class="section-sub" style="margin-bottom:12px;">Трафик VK идёт строго напрямую. Для YouTube и <code>googlevideo.com</code> можно включить встроенный Cloudflare WARP (<code>usque</code>, протокол MASQUE) или свой SOCKS5.</p>
 
         <div class="proxy-row">
-          <label>YouTube Music</label>
-          ${proxySegmentHtml('cfg-yt', ytMode)}
-          <input id="cfg-yt-url" class="text-input" type="text" placeholder="socks5://127.0.0.1:1080" value="${esc(appConfig.proxies.yt.url)}" ${ytMode !== 'custom' ? 'disabled' : ''} />
+          <label>Режим подключения YouTube</label>
+          ${ytProxySegmentHtml('cfg-yt', ytMode)}
+          <input id="cfg-yt-url" class="text-input" style="width:100%; box-sizing:border-box;" type="text" placeholder="socks5h://127.0.0.1:1080" value="${esc(appConfig.proxies.yt.url)}" ${ytMode !== 'custom' ? 'disabled' : ''} />
+          <div style="width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px; flex-wrap:wrap;">
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+              <span style="font-size:12.5px; color:var(--text-dim);">Статус WARP:</span>
+              <span id="warp-status-badge" class="section-sub" style="margin:0; font-weight:600;">Проверка...</span>
+            </div>
+            <button id="btn-warp-reset" type="button" class="secondary-btn" style="padding:4px 10px; font-size:12px;">Сбросить ключи WARP</button>
+          </div>
+          <pre id="warp-logs-box" style="width:100%; box-sizing:border-box; margin:4px 0 0; max-height:110px; overflow:auto; padding:8px; border-radius:8px; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.08); font-size:11px; line-height:1.4; color:var(--text-dim); white-space:pre-wrap; word-break:break-word;">Логи usque пусты</pre>
         </div>
 
-        <div class="proxy-row" style="margin-bottom:0;">
-          <label>VK Музыка</label>
+        <div class="proxy-row" style="margin-bottom:12px;">
+          <label>VK Музыка (строго напрямую по умолчанию)</label>
           ${proxySegmentHtml('cfg-vk', vkMode)}
-          <input id="cfg-vk-url" class="text-input" type="text" placeholder="socks5://127.0.0.1:1080" value="${esc(appConfig.proxies.vk.url)}" ${vkMode !== 'custom' ? 'disabled' : ''} />
+          <input id="cfg-vk-url" class="text-input" style="width:100%; box-sizing:border-box;" type="text" placeholder="socks5://127.0.0.1:1080" value="${esc(appConfig.proxies.vk.url)}" ${vkMode !== 'custom' ? 'disabled' : ''} />
+        </div>
+
+        <div style="display:flex; justify-content:flex-end;">
+          <button id="cfg-save" class="primary-btn">Записать конфиг</button>
         </div>
       </div>
 
@@ -1322,10 +1354,6 @@ async function renderSettings() {
             <button id="btn-clear-audio-cache" type="button" class="secondary-btn">rm -rf аудиокэш</button>
           </div>
         </div>
-      </div>
-
-      <div>
-        <button id="cfg-save" class="primary-btn">Записать конфиг</button>
       </div>
     </div>
   `;
@@ -1460,11 +1488,53 @@ async function renderSettings() {
   const ytUrlInput = document.getElementById('cfg-yt-url');
   const vkUrlInput = document.getElementById('cfg-vk-url');
 
+  const applyWarpBadge = (st) => {
+    const badge = document.getElementById('warp-status-badge');
+    if (!badge || !st) return;
+    badge.textContent = st.message || 'Отключен';
+    badge.style.color =
+      st.state === 'connected'
+        ? '#34d399'
+        : st.state === 'error'
+          ? '#ff5c77'
+          : st.state === 'downloading' || st.state === 'registering'
+            ? 'var(--accent)'
+            : 'var(--text-dim)';
+  };
+  invoke('get_warp_status').then(applyWarpBadge).catch(() => {});
+  invoke('get_warp_logs')
+    .then((lines) => {
+      const box = document.getElementById('warp-logs-box');
+      if (box && Array.isArray(lines) && lines.length > 0) {
+        box.textContent = lines.join('\n');
+        box.scrollTop = box.scrollHeight;
+      }
+    })
+    .catch(() => {});
+
+  document.getElementById('btn-warp-reset')?.addEventListener('click', async () => {
+    try {
+      const st = await invoke('reset_warp_config');
+      applyWarpBadge(st);
+      showToast('Ключи WARP сброшены');
+    } catch (err) {
+      showToast('Ошибка сброса WARP: ' + err);
+    }
+  });
+
   document.querySelectorAll('#cfg-yt-seg .seg-btn').forEach((btn) => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', async () => {
       ytMode = btn.dataset.val;
       document.querySelectorAll('#cfg-yt-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
       ytUrlInput.disabled = ytMode !== 'custom';
+      try {
+        await persistSettingsNow();
+        const st = await invoke('get_warp_status');
+        applyWarpBadge(st);
+      } catch (err) {
+        applyWarpBadge({ state: 'error', message: String(err) });
+        showToast('Ошибка WARP: ' + err);
+      }
     });
   });
 
@@ -1506,11 +1576,17 @@ async function renderSettings() {
       },
       minimize_to_tray: document.getElementById('cfg-tray').checked
     };
-    await invoke('save_app_config', { newCfg: updated });
-    appConfig = updated;
-    if (playerSnapshot) applySnapshot(playerSnapshot);
-    homeCache = null;
-    showToast('Настройки сохранены');
+    try {
+      const warpSt = await invoke('save_app_config', { newCfg: updated });
+      appConfig = updated;
+      if (playerSnapshot) applySnapshot(playerSnapshot);
+      homeCache = null;
+      applyWarpBadge(warpSt);
+      showToast('Настройки сохранены');
+    } catch (err) {
+      applyWarpBadge({ state: 'error', message: String(err) });
+      showToast('Ошибка сохранения: ' + err);
+    }
   });
 }
 
@@ -2351,22 +2427,71 @@ listen('yt-auth-changed', (e) => {
 });
 
 let latestUpdateInfo = null;
+let activeOtaBtn = null;
+
+listen('warp-status', (event) => {
+  const badge = document.getElementById('warp-status-badge');
+  const st = event.payload;
+  if (!badge || !st) return;
+  badge.textContent = st.message || 'Отключен';
+  badge.style.color =
+    st.state === 'connected'
+      ? '#34d399'
+      : st.state === 'error'
+        ? '#ff5c77'
+        : st.state === 'downloading' || st.state === 'registering'
+          ? 'var(--accent)'
+          : 'var(--text-dim)';
+});
+
+listen('warp-log', (event) => {
+  const box = document.getElementById('warp-logs-box');
+  const line = event.payload;
+  if (!box || !line) return;
+  if (box.textContent === 'Логи usque пусты') {
+    box.textContent = line;
+  } else {
+    box.textContent += '\n' + line;
+  }
+  box.scrollTop = box.scrollHeight;
+});
+
+listen('ota-progress', (event) => {
+  const p = event.payload;
+  if (!p) return;
+  const statusEl = document.getElementById('settings-ota-status');
+  if (statusEl) {
+    statusEl.textContent = p.message;
+    statusEl.style.color = p.stage === 'error' ? '#ff5c77' : 'var(--accent)';
+  }
+  if (activeOtaBtn) {
+    activeOtaBtn.textContent = p.message;
+  }
+});
 
 async function runAutoInstallUpdate(btnEl, defaultText) {
   if (!latestUpdateInfo) return;
   if (latestUpdateInfo.can_auto_install && latestUpdateInfo.download_url) {
+    activeOtaBtn = btnEl || null;
     if (btnEl) {
       btnEl.disabled = true;
-      btnEl.textContent = 'Скачиваю и устанавливаю...';
+      btnEl.textContent = 'Подготовка...';
     }
     try {
       await invoke('install_update', { downloadUrl: latestUpdateInfo.download_url });
     } catch (err) {
+      const statusEl = document.getElementById('settings-ota-status');
+      if (statusEl) {
+        statusEl.textContent = 'Ошибка обновления: ' + err;
+        statusEl.style.color = '#ff5c77';
+      }
       showToast('Ошибка обновления: ' + err);
       if (btnEl) {
         btnEl.disabled = false;
         btnEl.textContent = defaultText;
       }
+    } finally {
+      activeOtaBtn = null;
     }
   } else if (latestUpdateInfo.html_url) {
     invoke('open_external_url', { url: latestUpdateInfo.html_url }).catch(() => {
@@ -2378,21 +2503,39 @@ async function runAutoInstallUpdate(btnEl, defaultText) {
 async function checkForUpdates(manual = false) {
   const statusEl = document.getElementById('settings-ota-status');
   const settingsBtn = document.getElementById('btn-check-ota');
-  if (manual && statusEl) statusEl.textContent = 'Проверяю GitHub...';
+  if (manual && statusEl) {
+    statusEl.textContent = 'Проверка...';
+    statusEl.style.color = 'var(--text-dim)';
+  }
+  if (manual && settingsBtn) {
+    settingsBtn.disabled = true;
+    settingsBtn.textContent = 'Проверка...';
+  }
   try {
     const info = await invoke('check_for_update');
     latestUpdateInfo = info;
     if (statusEl) {
+      statusEl.style.color = 'var(--text-dim)';
       statusEl.textContent = info.has_update
-        ? `Доступна v${info.latest_version} (текущая v${info.current_version})`
+        ? `Доступна v${info.latest_version} (текущая v${info.current_version})${info.asset_name ? ` · ${info.asset_name}` : ''}`
         : `Установлена актуальная версия v${info.current_version}`;
     }
-    if (info.has_update) {
-      if (settingsBtn && info.can_auto_install) {
+    if (settingsBtn) {
+      settingsBtn.disabled = false;
+      if (info.has_update) {
         settingsBtn.className = 'primary-btn';
-        settingsBtn.textContent = `Обновить до v${info.latest_version}`;
-        settingsBtn.onclick = () => runAutoInstallUpdate(settingsBtn, `Обновить до v${info.latest_version}`);
+        settingsBtn.textContent = info.can_auto_install
+          ? `Обновить до v${info.latest_version}`
+          : `Открыть релиз v${info.latest_version}`;
+        settingsBtn.onclick = () =>
+          runAutoInstallUpdate(settingsBtn, settingsBtn.textContent);
+      } else {
+        settingsBtn.className = 'secondary-btn';
+        settingsBtn.textContent = 'Проверить обновления';
+        settingsBtn.onclick = () => checkForUpdates(true);
       }
+    }
+    if (info.has_update) {
       const banner = document.getElementById('ota-banner');
       const text = document.getElementById('ota-banner-text');
       const btn = document.getElementById('btn-ota-install');
@@ -2404,7 +2547,14 @@ async function checkForUpdates(manual = false) {
       showToast(`У тебя уже последняя версия (v${info.current_version})`);
     }
   } catch (err) {
-    if (statusEl) statusEl.textContent = 'Не удалось проверить обновления';
+    if (settingsBtn) {
+      settingsBtn.disabled = false;
+      settingsBtn.textContent = 'Проверить обновления';
+    }
+    if (statusEl) {
+      statusEl.textContent = `Ошибка проверки: ${err}`;
+      statusEl.style.color = '#ff5c77';
+    }
     if (manual) showToast('Ошибка проверки обновлений: ' + err);
   }
 }
