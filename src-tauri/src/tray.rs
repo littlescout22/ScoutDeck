@@ -253,6 +253,10 @@ impl TrayHandle {
         }
         self.handle.update(|_| {});
     }
+
+    pub fn is_available(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(not(target_os = "linux"))]
@@ -265,4 +269,8 @@ impl TrayHandle {
     }
 
     pub fn update(&self, _new_state: TrayState) {}
+
+    pub fn is_available(&self) -> bool {
+        false
+    }
 }

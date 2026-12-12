@@ -1,9 +1,17 @@
 [package]
 name = "scoutdeck"
-version = "2.0.11"
+version = "2.0.12"
 description = "Seamless unified music player for VK Music and YouTube Music"
 authors = ["littlescout"]
 edition = "2021"
+
+[lib]
+name = "scoutdeck_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "scoutdeck"
+path = "src/main.rs"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

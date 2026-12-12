@@ -282,7 +282,7 @@ pub async fn download_and_install_update(
             let exe = exe_raw.strip_prefix(r"\\?\").unwrap_or(&exe_raw);
             let bat_path = std::env::temp_dir().join("scoutdeck_update.bat");
             let bat_content = format!(
-                "@echo off\r\nping -n 2 127.0.0.1 >nul\r\n\"{inst}\" /S\r\ndel /f /q \"{inst}\"\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n"
+                "@echo off\r\nset /a tries=0\r\n:waitloop\r\ntasklist /FI \"IMAGENAME eq scoutdeck.exe\" 2>NUL | find /I \"scoutdeck.exe\" >NUL\r\nif not errorlevel 1 (\r\n  set /a tries+=1\r\n  if %tries% lss 15 (\r\n    ping -n 2 127.0.0.1 >nul\r\n    goto waitloop\r\n  )\r\n)\r\n\"{inst}\" /S\r\ndel /f /q \"{inst}\"\r\nstart \"\" \"{exe}\"\r\ndel \"%~f0\"\r\n"
             );
             tokio::fs::write(&bat_path, bat_content.as_bytes()).await?;
             let bat_raw = bat_path.to_string_lossy();
@@ -366,16 +366,38 @@ pub async fn download_and_install_update(
         };
 
         let tmp_path = target.with_extension("update.new");
-        tokio::fs::write(&tmp_path, &payload_bytes)
-            .await
-            .map_err(|e| {
-                log_ota(&format!(
-                    "Failed writing {}: {e} (os={:?})",
-                    tmp_path.display(),
-                    e.raw_os_error()
-                ));
-                anyhow::anyhow!("Нет прав или ошибка записи {}: {e}", tmp_path.display())
-            })?;
+        let write_res = tokio::fs::write(&tmp_path, &payload_bytes).await;
+        if let Err(e) = write_res {
+            log_ota(&format!(
+                "Failed writing {} ({}): {e}",
+                tmp_path.display(),
+                e.kind()
+            ));
+            if e.kind() == std::io::ErrorKind::PermissionDenied {
+                // System-wide install (e.g. /usr/bin/scoutdeck): stage in ~/.local/bin/scoutdeck and relaunch
+                if let Some(home) = dirs::home_dir() {
+                    let local_bin_dir = home.join(".local/bin");
+                    let _ = std::fs::create_dir_all(&local_bin_dir);
+                    let bin_name = target
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("scoutdeck");
+                    let user_target = local_bin_dir.join(bin_name);
+                    tokio::fs::write(&user_target, &payload_bytes).await?;
+                    let mut perms = std::fs::metadata(&user_target)?.permissions();
+                    perms.set_mode(0o755);
+                    std::fs::set_permissions(&user_target, perms)?;
+                    log_ota(&format!(
+                        "Staged user-local update at {} due to PermissionDenied on {}",
+                        user_target.display(),
+                        target.display()
+                    ));
+                    std::process::Command::new(&user_target).spawn()?;
+                    std::process::exit(0);
+                }
+            }
+            anyhow::bail!("Нет прав или ошибка записи {}: {e}", tmp_path.display());
+        }
 
         let mut perms = std::fs::metadata(&tmp_path)?.permissions();
         perms.set_mode(0o755);

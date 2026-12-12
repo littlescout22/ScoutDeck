@@ -19,14 +19,26 @@ pub struct LastSession {
     pub last_playlist: Option<Playlist>,
 }
 
+static BASE_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_base_data_dir(dir: PathBuf) {
+    let _ = BASE_DATA_DIR.set(dir);
+}
+
+fn config_base_dir() -> PathBuf {
+    BASE_DATA_DIR
+        .get()
+        .cloned()
+        .or_else(dirs::config_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
 pub fn config_path() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("unimusic").join("config.json")
+    config_base_dir().join("unimusic").join("config.json")
 }
 
 pub fn session_path() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    base.join("unimusic").join("last_session.json")
+    config_base_dir().join("unimusic").join("last_session.json")
 }
 
 pub fn load_config() -> AppConfig {
@@ -76,6 +88,12 @@ pub fn normalize_proxy_url(raw: &str) -> Option<String> {
     if trimmed.is_empty() {
         return None;
     }
+    if trimmed.chars().all(|c| c.is_ascii_digit()) {
+        return Some(format!("socks5h://127.0.0.1:{trimmed}"));
+    }
+    if trimmed.to_ascii_lowercase().starts_with("vless://") {
+        return crate::yt_fallback::vless_local_proxy_url();
+    }
     if trimmed.contains("://") {
         Some(trimmed.to_string())
     } else {
@@ -85,7 +103,9 @@ pub fn normalize_proxy_url(raw: &str) -> Option<String> {
 
 pub fn effective_proxy_url(proxy_cfg: &ProxyConfig) -> Option<String> {
     match proxy_cfg.mode {
-        ProxyMode::Warp => crate::warp_manager::socks_url(),
+        ProxyMode::Warp => {
+            crate::warp_manager::socks_url().or_else(crate::yt_fallback::tls_fragmenter_url)
+        }
         ProxyMode::Custom => normalize_proxy_url(&proxy_cfg.url),
         ProxyMode::Direct | ProxyMode::System => None,
     }
@@ -146,7 +166,8 @@ pub fn mpv_proxy_arg(proxy_cfg: &ProxyConfig) -> Option<String> {
         ProxyMode::Direct => Some(String::new()),
         ProxyMode::System => None,
         ProxyMode::Warp => crate::warp_manager::warp_http_bridge_url()
-            .or_else(|| crate::warp_manager::socks_url().map(|u| u.replace("socks5h://", "socks5://"))),
+            .or_else(|| crate::warp_manager::socks_url().map(|u| u.replace("socks5h://", "socks5://")))
+            .or_else(crate::yt_fallback::tls_fragmenter_url),
         ProxyMode::Custom => {
             effective_proxy_url(proxy_cfg).map(|u| u.replace("socks5h://", "socks5://"))
         }

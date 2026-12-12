@@ -62,23 +62,23 @@ html[data-theme="retro"] .ambient-bg {
   opacity: 0.25;
 }
 
-/* Theme 3: Cyber Deck (Neon + Vinyl Left + Nav Bottom) */
+/* Theme 3: Cyber Deck (Tactical HUD + Chamfered Panels + Vinyl Left) */
 html[data-theme="cyber-deck"] {
-  --bg-base: #07080e;
-  --panel-bg: rgba(13, 16, 28, 0.94);
-  --card-bg: rgba(0, 240, 255, 0.045);
-  --card-hover: rgba(0, 240, 255, 0.11);
-  --border: rgba(0, 240, 255, 0.22);
-  --specular: rgba(255, 42, 133, 0.4);
-  --text: #eefaff;
-  --text-dim: #88a4bd;
-  --accent: #00f0ff;
-  --accent-glow: rgba(0, 240, 255, 0.4);
+  --bg-base: #060911;
+  --panel-bg: rgba(11, 16, 28, 0.96);
+  --card-bg: rgba(18, 26, 44, 0.65);
+  --card-hover: rgba(26, 38, 62, 0.85);
+  --border: rgba(130, 160, 200, 0.16);
+  --specular: color-mix(in srgb, var(--accent) 45%, transparent);
+  --text: #e6f2ff;
+  --text-dim: #88a0bd;
+  --accent: #05d9e8;
+  --accent-glow: color-mix(in srgb, var(--accent) 28%, transparent);
   --blur: none;
-  --ctrl-radius: 3px;
-  --pill-radius: 3px;
-  --seg-radius: 3px;
-  --panel-radius: 4px;
+  --ctrl-radius: 2px;
+  --pill-radius: 2px;
+  --seg-radius: 2px;
+  --panel-radius: 2px;
 }
 
 /* Theme 4: Minimal Zen (Warm + Full Width + Bottom Bar) */
@@ -116,6 +116,41 @@ html, body {
   user-select: none;
 }
 
+/* Base-layer interaction affordances & keyboard focus (R-32, R-39) */
+a[href],
+button:not(:disabled),
+summary,
+select:not(:disabled),
+label[for],
+input[type="checkbox"]:not(:disabled),
+input[type="radio"]:not(:disabled),
+[role="button"]:not([aria-disabled="true"]),
+[role="tab"]:not([aria-disabled="true"]) {
+  cursor: pointer;
+}
+
+button:disabled,
+input:disabled,
+select:disabled,
+[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.48;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.search-capsule:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.search-capsule input:focus-visible {
+  outline: none;
+}
+
 /* Ambient Background */
 .ambient-bg {
   position: fixed;
@@ -130,9 +165,14 @@ html, body {
   inset: 0;
   background-size: cover;
   background-position: center;
-  filter: brightness(0.28) saturate(130%);
+  filter: blur(48px) brightness(0.20) saturate(125%);
+  transform: scale(1.14);
   opacity: 0;
   transition: opacity 0.6s ease;
+}
+
+html[data-theme="cyber-deck"] .ambient-cover {
+  opacity: 0 !important;
 }
 
 .ambient-cover.visible {
@@ -385,7 +425,6 @@ html[data-theme="liquid-glass"] .ambient-orbs {
   flex: 1;
   background: transparent;
   border: none;
-  outline: none;
   color: var(--text);
   font-size: 13.5px;
 }
@@ -481,9 +520,9 @@ html[data-theme="liquid-glass"] .ambient-orbs {
   position: relative;
   overflow: hidden;
   display: grid;
-  grid-template-columns: 30px 44px 1fr auto auto auto auto 48px;
+  grid-template-columns: 28px 44px 1fr auto auto auto auto auto auto 46px;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   padding: 7px 12px;
   border-radius: 14px;
   background: transparent;
@@ -915,10 +954,14 @@ html[data-game-mode="true"] * {
 .slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
-  border-radius: 4px;
-  background: rgba(255, 255, 255, 0.18);
-  outline: none;
+  height: 5px;
+  border-radius: 999px;
+  background: linear-gradient(
+    to right,
+    var(--accent) 0%,
+    color-mix(in srgb, var(--accent) 78%, #ffffff) var(--fill-pct, 0%),
+    rgba(255, 255, 255, 0.16) var(--fill-pct, 0%)
+  );
   cursor: pointer;
 }
 
@@ -944,6 +987,7 @@ html[data-game-mode="true"] * {
 .deck-bottom-tools {
   width: 100%;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -954,9 +998,10 @@ html[data-game-mode="true"] * {
 
 .deck-bottom-tools > div:first-child {
   display: flex;
-  gap: 5px;
+  gap: 4px;
   align-items: center;
-  flex-shrink: 0;
+  flex-wrap: wrap;
+  min-width: 0;
 }
 
 .deck-bottom-tools .tool-pill {
@@ -989,22 +1034,23 @@ html[data-game-mode="true"] * {
 .volume-wrap {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   color: var(--text-dim);
-  min-width: 0;
-  flex: 1;
+  min-width: 110px;
+  flex: 1 1 110px;
   justify-content: flex-end;
 }
 
 .volume-slider {
   width: 100%;
-  max-width: 88px;
-  min-width: 48px;
+  flex: 1;
+  min-width: 56px;
 }
 
 /* Settings Cards */
 .settings-panel {
-  max-width: 680px;
+  width: 100%;
+  max-width: 920px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -1044,7 +1090,10 @@ html[data-game-mode="true"] * {
   border-radius: 10px;
   padding: 8px 12px;
   font-size: 13px;
-  outline: none;
+}
+
+.text-input:focus-visible {
+  border-color: var(--accent);
 }
 
 .text-input:disabled { opacity: 0.35; }
@@ -1214,7 +1263,7 @@ html[data-game-mode="true"] * {
   .brand-name {
     font-size: 14px;
   }
-  .nav-capsule {
+  body:not(.mini-mode) .nav-capsule {
     gap: 2px;
   }
   .nav-tab {
@@ -1269,8 +1318,40 @@ html[data-game-mode="true"] * {
 }
 
 .widget-card.hero-wave {
-  background: linear-gradient(135deg, rgba(229, 169, 92, 0.16), rgba(45, 136, 255, 0.10), rgba(255, 59, 92, 0.08));
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent) 18%, transparent),
+    rgba(45, 136, 255, 0.08),
+    rgba(255, 59, 92, 0.06)
+  );
   border-color: var(--specular);
+}
+
+.mobile-deck-toggle {
+  display: none;
+}
+
+.saved-yt-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  margin-bottom: 16px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--yt) 14%, var(--card-bg)),
+    var(--card-bg)
+  );
+  border: 1px solid color-mix(in srgb, var(--yt) 38%, var(--border));
+  border-radius: var(--panel-radius);
+  cursor: pointer;
+  transition: transform 0.16s var(--spring), border-color 0.16s;
+}
+
+.saved-yt-hero-card:hover {
+  border-color: var(--yt);
 }
 
 .eq-bars {
@@ -1725,21 +1806,34 @@ html[data-theme="retro"] .deck-lyrics-stage {
    Layout Variations Per Theme
    ========================================================= */
 
-/* Cyber Deck: Sharp Neo-Brutalism / Cyberpunk (0-4px corners, neon borders, Vinyl LEFT) */
+/* Cyber Deck: Tactical HUD (2px corners, chamfered main panels, high-contrast Play, Vinyl LEFT) */
 html[data-theme="cyber-deck"] .workspace {
-  grid-template-columns: 340px 1fr;
+  grid-template-columns: 336px 1fr;
   gap: 10px;
 }
 html[data-theme="cyber-deck"] .vinyl-deck {
   order: 1;
-  border-radius: 4px;
-  border: 1px solid rgba(0, 240, 255, 0.38);
-  background: linear-gradient(180deg, rgba(0, 240, 255, 0.06), rgba(7, 8, 14, 0.96));
+  position: relative;
+  border-radius: 2px;
+  border: 1px solid var(--border);
+  border-top: 2px solid var(--accent);
+  background: linear-gradient(180deg, rgba(16, 24, 42, 0.96), rgba(8, 12, 22, 0.98));
+}
+html[data-theme="cyber-deck"] .vinyl-deck::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  width: 10px;
+  height: 10px;
+  border-top: 2px solid var(--accent);
+  border-left: 2px solid var(--accent);
+  pointer-events: none;
 }
 html[data-theme="cyber-deck"] .stage-main {
   order: 2;
-  border-radius: 4px;
-  border: 1px solid rgba(0, 240, 255, 0.25);
+  border-radius: 2px;
+  border: 1px solid var(--border);
 }
 html[data-theme="cyber-deck"] .nav-capsule,
 html[data-theme="cyber-deck"] .nav-tab,
@@ -1748,6 +1842,9 @@ html[data-theme="cyber-deck"] .filter-segment,
 html[data-theme="cyber-deck"] .seg-control,
 html[data-theme="cyber-deck"] .seg-group,
 html[data-theme="cyber-deck"] .seg-btn,
+html[data-theme="cyber-deck"] .deck-mode-switch,
+html[data-theme="cyber-deck"] .deck-mode-btn,
+html[data-theme="cyber-deck"] .source-badge,
 html[data-theme="cyber-deck"] .service-chip,
 html[data-theme="cyber-deck"] .widget-card,
 html[data-theme="cyber-deck"] .card,
@@ -1759,22 +1856,51 @@ html[data-theme="cyber-deck"] .text-input,
 html[data-theme="cyber-deck"] .eq-panel,
 html[data-theme="cyber-deck"] .primary-btn,
 html[data-theme="cyber-deck"] .secondary-btn {
-  border-radius: 4px;
+  border-radius: 2px;
+}
+html[data-theme="cyber-deck"] .nav-tab.active {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  border-bottom: 2px solid var(--accent);
+}
+html[data-theme="cyber-deck"] .track-row.active {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-left: 3px solid var(--accent);
 }
 html[data-theme="cyber-deck"] .vinyl-platter {
-  border: 2px solid var(--accent);
-  box-shadow: 0 0 24px var(--accent-glow);
+  border: 1px solid var(--specular);
+  box-shadow: 0 0 18px var(--accent-glow);
 }
 html[data-theme="cyber-deck"] .play-orb {
-  border-radius: 6px;
+  border-radius: 2px;
   background: var(--accent);
-  box-shadow: 0 0 18px var(--accent-glow);
+  color: #060911;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px));
+  box-shadow: 0 0 14px var(--accent-glow);
+}
+html[data-theme="cyber-deck"] .primary-btn {
+  background: var(--accent);
+  color: #060911;
+  font-weight: 700;
+  clip-path: polygon(0 0, calc(100% - 7px) 0, 100% 7px, 100% 100%, 0 100%);
+}
+html[data-theme="cyber-deck"] .section-header h2,
+html[data-theme="cyber-deck"] .brand-name,
+html[data-theme="cyber-deck"] .time-label,
+html[data-theme="cyber-deck"] .deck-sleep-pill {
+  font-family: ui-monospace, 'JetBrains Mono', monospace;
 }
 html[data-theme="cyber-deck"] .section-header h2,
 html[data-theme="cyber-deck"] .brand-name {
   text-transform: uppercase;
-  letter-spacing: 0.06em;
-  font-family: ui-monospace, 'JetBrains Mono', monospace;
+  letter-spacing: 0.08em;
+}
+@media (max-width: 768px) {
+  html[data-theme="cyber-deck"] .vinyl-deck,
+  html[data-theme="cyber-deck"] .stage-main {
+    order: initial;
+    clip-path: none;
+  }
 }
 
 /* Minimal Zen: Editorial Flat Minimalism (no borders, hairline dividers, full-bleed bottom bar) */
@@ -2493,7 +2619,8 @@ html[data-theme] body.mini-mode .vinyl-deck {
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  max-width: 100%;
+  max-width: 440px;
+  margin: 0 auto;
   min-width: 0;
   overflow: hidden;
   box-sizing: border-box;
@@ -2666,4 +2793,365 @@ html[data-theme] body.mini-mode .deck-lyrics-stage {
   border: none;
   backdrop-filter: none;
   box-shadow: none;
+}
+
+/* Android / Mobile Responsive Layout */
+html.is-android #win-min,
+html.is-android #win-max,
+html.is-android #win-close,
+html.is-android #btn-mini-mode {
+  display: none !important;
+}
+
+html.is-android body {
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (max-width: 768px) {
+  .top-dock {
+    height: auto !important;
+    min-height: 52px;
+    padding: 8px 10px !important;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .brand-name {
+    font-size: 14px;
+  }
+  body:not(.mini-mode) .nav-capsule {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 45;
+    width: 100%;
+    border-radius: 0 !important;
+    border-left: none !important;
+    border-right: none !important;
+    border-bottom: none !important;
+    background: var(--panel-bg);
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    justify-content: flex-start !important;
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px)) !important;
+    gap: 4px;
+  }
+  .nav-capsule::-webkit-scrollbar {
+    display: none;
+  }
+  .nav-tab {
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding: 7px 11px !important;
+    font-size: 12.5px !important;
+  }
+  .top-actions {
+    margin-left: auto;
+    gap: 6px !important;
+  }
+  .service-chip {
+    padding: 5px 8px !important;
+    font-size: 11.5px !important;
+  }
+  body:not(.mini-mode) .workspace,
+  body:not(.mini-mode) .app-shell,
+  body:not(.mini-mode) .main-grid {
+    display: flex !important;
+    flex-direction: column !important;
+    height: auto !important;
+    min-height: 0 !important;
+  }
+  html, body:not(.mini-mode) {
+    overflow-y: auto;
+    height: auto;
+    min-height: 100%;
+  }
+  body:not(.mini-mode) .stage-main,
+  body:not(.mini-mode) .content-stage,
+  body:not(.mini-mode) .main-stage {
+    padding: 10px 12px calc(146px + env(safe-area-inset-bottom, 0px)) !important;
+    min-height: 60vh;
+  }
+  body:not(.mini-mode) .mobile-deck-toggle {
+    display: grid;
+    place-items: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+    color: var(--text);
+    font-size: 12px;
+    flex-shrink: 0;
+  }
+  /* Compact floating mobile mini-player bar */
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) {
+    position: fixed;
+    left: 8px;
+    right: 8px;
+    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
+    z-index: 44;
+    width: auto !important;
+    max-width: none !important;
+    min-width: 0 !important;
+    border-radius: 14px !important;
+    border: 1px solid var(--specular) !important;
+    background: var(--panel-bg) !important;
+    padding: 8px 10px !important;
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 10px !important;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-mode-switch,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .tonearm,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-progress,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-bottom-tools,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-shuffle,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-prev,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-repeat,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta-badges {
+    display: none !important;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-stage {
+    width: 44px !important;
+    height: 44px !important;
+    min-height: 44px !important;
+    flex-shrink: 0;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .turntable-wrap,
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-platter {
+    width: 44px !important;
+    height: 44px !important;
+    margin: 0 !important;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta {
+    flex: 1;
+    min-width: 0;
+    text-align: left !important;
+    margin: 0 !important;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta h2 {
+    font-size: 13.5px !important;
+    margin-top: 0 !important;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta p {
+    font-size: 11.5px !important;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-controls {
+    width: auto !important;
+    display: flex !important;
+    gap: 4px !important;
+    flex-shrink: 0;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .play-orb {
+    width: 40px !important;
+    height: 40px !important;
+  }
+  body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-deck-toggle {
+    order: 5;
+  }
+  /* Expanded Mobile Now Playing Sheet */
+  .vinyl-deck.mobile-expanded {
+    position: fixed !important;
+    inset: 0 !important;
+    z-index: 60 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: 100% !important;
+    border-radius: 0 !important;
+    overflow-y: auto !important;
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px)) !important;
+    background: var(--bg-base) !important;
+  }
+  .vinyl-deck.mobile-expanded .mobile-deck-toggle {
+    align-self: flex-end;
+    margin-bottom: 4px;
+  }
+  .vinyl-deck.mobile-expanded .turntable-wrap {
+    width: 200px !important;
+    height: 200px !important;
+    margin: 0 auto !important;
+  }
+  .track-row {
+    grid-template-columns: 24px 40px 1fr auto auto auto 42px;
+    gap: 6px;
+    padding: 8px;
+  }
+  .track-row .track-cache-btn,
+  .track-row .track-enqueue-btn {
+    display: none;
+  }
+  .glass-icon-btn,
+  .nav-tab,
+  .seg-btn {
+    min-height: 44px;
+  }
+  .glass-icon-btn {
+    min-width: 44px;
+  }
+  .eq-panel,
+  .modal-card {
+    width: 94vw !important;
+    max-width: 94vw !important;
+    max-height: 86vh !important;
+    overflow-y: auto !important;
+  }
+}
+
+@media (max-width: 1024px) and (min-width: 769px) {
+  .workspace {
+    grid-template-columns: 1fr 290px;
+    gap: 10px;
+    padding: 8px 12px 12px;
+  }
+}
+
+/* Queue summary & shortcuts grid */
+.deck-meta-badges {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-height: 20px;
+}
+
+.deck-sleep-pill {
+  padding: 2px 9px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.queue-summary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.queue-summary-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--ctrl-radius);
+}
+
+.queue-summary-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.queue-summary-stats strong {
+  color: var(--text);
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.shortcut-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  background: var(--card-bg);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 12.5px;
+}
+
+.shortcut-kbd {
+  font-family: ui-monospace, 'JetBrains Mono', monospace;
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid var(--border);
+  color: var(--text);
+  white-space: nowrap;
+}
+
+/* Theme 6: Mann Co. / TF2 Industrial (Secret Theme #2) */
+html[data-theme="tf2"] {
+  --bg-base: #1b1815;
+  --panel-bg: rgba(38, 33, 29, 0.96);
+  --card-bg: rgba(52, 45, 39, 0.72);
+  --card-hover: rgba(68, 59, 51, 0.88);
+  --border: rgba(184, 159, 128, 0.22);
+  --specular: color-mix(in srgb, var(--accent) 42%, transparent);
+  --text: #f5eedc;
+  --text-dim: #b8ab96;
+  --accent: #e09826;
+  --accent-glow: color-mix(in srgb, var(--accent) 30%, transparent);
+  --vk: #5b7a8c;
+  --yt: #b8383b;
+  --blur: none;
+  --ctrl-radius: 4px;
+  --pill-radius: 4px;
+  --seg-radius: 4px;
+  --panel-radius: 6px;
+}
+html[data-theme="tf2"] .ambient-cover {
+  opacity: 0 !important;
+}
+html[data-theme="tf2"] .vinyl-deck,
+html[data-theme="tf2"] .stage-main {
+  border-top: 3px solid var(--accent);
+  border-radius: 6px;
+}
+html[data-theme="tf2"] .section-header h2,
+html[data-theme="tf2"] .brand-name {
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  font-weight: 800;
+}
+html[data-theme="tf2"] .play-orb,
+html[data-theme="tf2"] .primary-btn {
+  background: var(--accent);
+  color: #1b1815;
+  font-weight: 800;
+}
+html[data-theme="tf2"] .nav-tab.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--accent);
+  border-bottom: 2px solid var(--accent);
+}
+html[data-theme="tf2"] .track-row.active {
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  border-left: 3px solid var(--accent);
+}
+
+html[data-theme="cyber-deck"] .turntable-wrap {
+  width: 256px;
+  height: 256px;
+}
+
+/* Respect reduced motion preference (R-39) */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

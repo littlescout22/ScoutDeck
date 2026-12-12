@@ -14,13 +14,6 @@ use tokio::process::{Child, Command};
 use tokio::sync::RwLock;
 
 const USQUE_RELEASES_API: &str = "https://api.github.com/repos/Diniboy1123/usque/releases/latest";
-const CF_ENDPOINTS: &[&str] = &[
-    "162.159.198.2",
-    "162.159.195.1",
-    "162.159.193.1",
-    "162.159.192.1",
-    "188.114.96.1",
-];
 
 static WARP_SOCKS_PORT: AtomicU16 = AtomicU16::new(0);
 static MP_BRIDGE_PORT: AtomicU16 = AtomicU16::new(0);
@@ -157,6 +150,7 @@ impl WarpManager {
 
     pub async fn stop(&self, app: Option<&AppHandle>) {
         self.kill_child();
+        crate::yt_fallback::set_tls_fallback_active(false);
         self.set_status(app, "disconnected", "Отключен").await;
     }
 
@@ -164,7 +158,27 @@ impl WarpManager {
         WARP_SOCKS_PORT.store(0, Ordering::Relaxed);
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut child) = guard.take() {
+                let pid = child.id();
                 let _ = child.start_kill();
+                #[cfg(windows)]
+                if let Some(p) = pid {
+                    use std::os::windows::process::CommandExt;
+                    let _ = std::process::Command::new("taskkill")
+                        .args(["/F", "/PID", &p.to_string(), "/T"])
+                        .creation_flags(0x08000000)
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
+                #[cfg(not(windows))]
+                let _ = pid;
+                for _ in 0..20 {
+                    if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
             }
         }
     }
@@ -335,6 +349,38 @@ impl WarpManager {
         Ok(())
     }
 
+    async fn activate_no_warp_fallback(
+        &self,
+        app: Option<&AppHandle>,
+        reason: &str,
+    ) -> Result<Option<WarpSavedProfile>, String> {
+        self.kill_child();
+        self.push_log(
+            app,
+            format!("[warp] Переключение на запасной канал БЕЗ WARP. Причина: {reason}"),
+        );
+        let frag_port = crate::yt_fallback::ensure_tls_fragmenter()
+            .await
+            .map_err(|e| format!("WARP не подключился ({reason}), и TLS-фрагментер не запустился: {e}"))?;
+        crate::yt_fallback::set_tls_fallback_active(true);
+
+        self.set_status(
+            app,
+            "connecting",
+            format!("Проверка резервных серверов Piped/Invidious (TLS-фрагментер :{frag_port})..."),
+        )
+        .await;
+        let (live_piped, live_inv) = crate::yt_fallback::refresh_fallback_instances().await;
+        let msg = format!(
+            "Резервный канал: TLS-фрагментер (127.0.0.1:{frag_port}) + Piped({})/Invidious({}) | WARP: {reason}",
+            live_piped.len(),
+            live_inv.len()
+        );
+        self.push_log(app, format!("[fallback] Активен {msg}"));
+        self.set_status(app, "fallback", msg).await;
+        Ok(None)
+    }
+
     pub async fn ensure_running(
         self: &Arc<Self>,
         app: Option<&AppHandle>,
@@ -343,20 +389,33 @@ impl WarpManager {
     ) -> Result<Option<WarpSavedProfile>, String> {
         let _op = self.op_lock.lock().await;
 
+        #[cfg(target_os = "android")]
+        {
+            let _ = (fallback_proxy, saved_profile);
+            return self
+                .activate_no_warp_fallback(
+                    app,
+                    "Android: нативный режим (TLS-фрагментер + Piped/Invidious)",
+                )
+                .await;
+        }
+
         if self.is_process_alive() {
             let port = WARP_SOCKS_PORT.load(Ordering::Relaxed);
             if port != 0 {
+                crate::yt_fallback::set_tls_fallback_active(false);
                 self.set_status(app, "connected", format!("Подключено (127.0.0.1:{port})"))
                     .await;
                 return Ok(None);
             }
         }
 
+        crate::yt_fallback::set_tls_fallback_active(false);
+
         let warp_dir = Self::data_dir();
         if let Err(e) = tokio::fs::create_dir_all(&warp_dir).await {
             let msg = format!("Не удалось создать папку WARP: {e}");
-            self.set_status(app, "error", &msg).await;
-            return Err(msg);
+            return self.activate_no_warp_fallback(app, &msg).await;
         }
 
         let bin_path = Self::binary_path();
@@ -365,13 +424,11 @@ impl WarpManager {
                 self.push_log(app, format!("[warp] Копирую {} -> {}", local_bin.display(), bin_path.display()));
                 if let Err(e) = tokio::fs::copy(&local_bin, &bin_path).await {
                     let msg = format!("Ошибка копирования usque: {e}");
-                    self.set_status(app, "error", &msg).await;
-                    return Err(msg);
+                    return self.activate_no_warp_fallback(app, &msg).await;
                 }
                 if let Err(e) = ensure_executable(&bin_path) {
                     let msg = format!("Ошибка прав на usque: {e}");
-                    self.set_status(app, "error", &msg).await;
-                    return Err(msg);
+                    return self.activate_no_warp_fallback(app, &msg).await;
                 }
             } else {
                 self.set_status(app, "downloading", "Скачивание usque...").await;
@@ -379,14 +436,12 @@ impl WarpManager {
                 if let Err(e) = download_usque(&bin_path).await {
                     let msg = format!("Ошибка скачивания usque: {e}");
                     self.push_log(app, format!("[warp] {msg}"));
-                    self.set_status(app, "error", &msg).await;
-                    return Err(msg);
+                    return self.activate_no_warp_fallback(app, &msg).await;
                 }
             }
         } else if let Err(e) = ensure_executable(&bin_path) {
             let msg = format!("Ошибка прав на usque: {e}");
-            self.set_status(app, "error", &msg).await;
-            return Err(msg);
+            return self.activate_no_warp_fallback(app, &msg).await;
         }
 
         let cfg_path = Self::config_path();
@@ -415,8 +470,12 @@ impl WarpManager {
                 .map(|m| m.len() > 10)
                 .unwrap_or(false);
         if still_missing {
-            self.run_register(&bin_path, &warp_dir, &cfg_path, fallback_proxy, app)
-                .await?;
+            if let Err(e) = self
+                .run_register(&bin_path, &warp_dir, &cfg_path, fallback_proxy, app)
+                .await
+            {
+                return self.activate_no_warp_fallback(app, &e).await;
+            }
         }
 
         let mut attempts: Vec<(&str, WarpSavedProfile)> = Vec::new();
@@ -425,51 +484,111 @@ impl WarpManager {
         }
         let standard = [
             (
-                "Попытка 1 (TCP HTTP/2)",
+                "HTTP/2 (дефолт)",
                 WarpSavedProfile {
                     http2: true,
                     sni: None,
                     endpoint: None,
+                    insecure: false,
                 },
             ),
             (
-                "Попытка 2 (TCP HTTP/2 + SNI www.cloudflare.com)",
+                "HTTP/2 + SNI www.cloudflare.com",
                 WarpSavedProfile {
                     http2: true,
                     sni: Some("www.cloudflare.com".to_string()),
                     endpoint: None,
+                    insecure: true,
                 },
             ),
             (
-                "Попытка 3a (HTTP/2 + IPv4 162.159.195.1)",
+                "HTTP/2 + SNI speed.cloudflare.com",
                 WarpSavedProfile {
                     http2: true,
-                    sni: None,
+                    sni: Some("speed.cloudflare.com".to_string()),
+                    endpoint: None,
+                    insecure: true,
+                },
+            ),
+            (
+                "HTTP/2 + 162.159.195.1",
+                WarpSavedProfile {
+                    http2: true,
+                    sni: Some("www.cloudflare.com".to_string()),
                     endpoint: Some("162.159.195.1".to_string()),
+                    insecure: true,
                 },
             ),
             (
-                "Попытка 3b (HTTP/2 + IPv4 162.159.193.1)",
+                "HTTP/2 + 162.159.195.2",
                 WarpSavedProfile {
                     http2: true,
-                    sni: None,
-                    endpoint: Some("162.159.193.1".to_string()),
+                    sni: Some("www.cloudflare.com".to_string()),
+                    endpoint: Some("162.159.195.2".to_string()),
+                    insecure: true,
                 },
             ),
             (
-                "Попытка 3c (HTTP/2 + IPv4 162.159.192.1)",
+                "HTTP/2 + 162.159.193.1",
+                WarpSavedProfile {
+                    http2: true,
+                    sni: Some("speed.cloudflare.com".to_string()),
+                    endpoint: Some("162.159.193.1".to_string()),
+                    insecure: true,
+                },
+            ),
+            (
+                "HTTP/2 + 162.159.193.2",
+                WarpSavedProfile {
+                    http2: true,
+                    sni: Some("speed.cloudflare.com".to_string()),
+                    endpoint: Some("162.159.193.2".to_string()),
+                    insecure: true,
+                },
+            ),
+            (
+                "HTTP/2 + 162.159.192.1",
                 WarpSavedProfile {
                     http2: true,
                     sni: None,
                     endpoint: Some("162.159.192.1".to_string()),
+                    insecure: false,
                 },
             ),
             (
-                "Попытка 4 (Классический QUIC/HTTP3)",
+                "HTTP/2 + 104.16.132.229",
+                WarpSavedProfile {
+                    http2: true,
+                    sni: Some("www.cloudflare.com".to_string()),
+                    endpoint: Some("104.16.132.229".to_string()),
+                    insecure: true,
+                },
+            ),
+            (
+                "HTTP/2 + 104.16.133.229",
+                WarpSavedProfile {
+                    http2: true,
+                    sni: Some("speed.cloudflare.com".to_string()),
+                    endpoint: Some("104.16.133.229".to_string()),
+                    insecure: true,
+                },
+            ),
+            (
+                "HTTP/2 + 172.64.155.209",
+                WarpSavedProfile {
+                    http2: true,
+                    sni: Some("www.cloudflare.com".to_string()),
+                    endpoint: Some("172.64.155.209".to_string()),
+                    insecure: true,
+                },
+            ),
+            (
+                "QUIC/HTTP3",
                 WarpSavedProfile {
                     http2: false,
                     sni: None,
                     endpoint: None,
+                    insecure: false,
                 },
             ),
         ];
@@ -481,10 +600,21 @@ impl WarpManager {
 
         let mut last_err = String::from("Не удалось подключиться к Cloudflare WARP");
         let mut tried_reregister = false;
+        let warp_budget_start = std::time::Instant::now();
+        let original_cfg = std::fs::read_to_string(&cfg_path).ok();
 
         for (label, prof) in attempts {
+            if warp_budget_start.elapsed() >= std::time::Duration::from_secs(20) {
+                self.push_log(
+                    app,
+                    "[warp] Бюджет времени на usque (20с) исчерпан — переход на резервный канал.",
+                );
+                break;
+            }
             if let Some(ep) = prof.endpoint.as_deref() {
                 let _ = patch_config_endpoint(&cfg_path, ep);
+            } else if let Some(orig) = original_cfg.as_deref() {
+                let _ = std::fs::write(&cfg_path, orig);
             }
             self.kill_child();
 
@@ -497,6 +627,9 @@ impl WarpManager {
             ];
             if prof.http2 {
                 socks_args.push("--http2".to_string());
+            }
+            if prof.insecure {
+                socks_args.push("--insecure".to_string());
             }
             if let Some(sni) = prof.sni.as_deref() {
                 socks_args.push("-s".to_string());
@@ -540,12 +673,14 @@ impl WarpManager {
 
             let connected_flag = Arc::new(AtomicBool::new(false));
             let auth_err_flag = Arc::new(AtomicBool::new(false));
+            let last_line_buf = Arc::new(Mutex::new(String::new()));
 
             if let Some(stdout) = child.stdout.take() {
                 let mgr = Arc::clone(self);
                 let app_c = app.cloned();
                 let conn_c = Arc::clone(&connected_flag);
                 let auth_c = Arc::clone(&auth_err_flag);
+                let ll_c = Arc::clone(&last_line_buf);
                 tokio::spawn(async move {
                     let mut lines = BufReader::new(stdout).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
@@ -554,6 +689,11 @@ impl WarpManager {
                         }
                         if line.contains("401") || line.contains("403") || line.contains("unauthorized") {
                             auth_c.store(true, Ordering::Relaxed);
+                        }
+                        if !line.trim().is_empty() {
+                            if let Ok(mut g) = ll_c.lock() {
+                                *g = line.clone();
+                            }
                         }
                         mgr.push_log(app_c.as_ref(), line);
                     }
@@ -564,6 +704,7 @@ impl WarpManager {
                 let app_c = app.cloned();
                 let conn_c = Arc::clone(&connected_flag);
                 let auth_c = Arc::clone(&auth_err_flag);
+                let ll_c = Arc::clone(&last_line_buf);
                 tokio::spawn(async move {
                     let mut lines = BufReader::new(stderr).lines();
                     while let Ok(Some(line)) = lines.next_line().await {
@@ -573,20 +714,35 @@ impl WarpManager {
                         if line.contains("401") || line.contains("403") || line.contains("unauthorized") {
                             auth_c.store(true, Ordering::Relaxed);
                         }
+                        if !line.trim().is_empty() {
+                            if let Ok(mut g) = ll_c.lock() {
+                                *g = line.clone();
+                            }
+                        }
                         mgr.push_log(app_c.as_ref(), line);
                     }
                 });
             }
 
-            // Wait up to 3 seconds for MASQUE connection or early exit
+            // Wait up to 3.2 seconds per attempt for slower ISPs/handshakes; fast connections break immediately
             let mut connected = false;
-            for _ in 0..15 {
+            let mut exited_early = false;
+            for _ in 0..16 {
                 if connected_flag.load(Ordering::Relaxed) {
                     connected = true;
                     break;
                 }
                 if let Ok(Some(exit_status)) = child.try_wait() {
-                    last_err = format!("usque завершился до подключения (код: {exit_status})");
+                    let detail = last_line_buf
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_default();
+                    last_err = if detail.is_empty() {
+                        format!("{label}: usque завершился ({exit_status})")
+                    } else {
+                        format!("{label}: usque завершился ({exit_status}) — {detail}")
+                    };
+                    exited_early = true;
                     break;
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -612,9 +768,17 @@ impl WarpManager {
                     app,
                     format!("[warp] MASQUE подключился, но тестовый запрос к youtube.com не прошёл ({label})"),
                 );
-                last_err = format!("{label}: YouTube не отвечает через туннель");
-            } else if !last_err.contains("завершился") {
-                last_err = format!("{label}: таймаут подключения (3с)");
+                last_err = format!("{label}: туннель поднялся, но youtube.com не отвечает");
+            } else if !exited_early {
+                let detail = last_line_buf
+                    .lock()
+                    .map(|g| g.clone())
+                    .unwrap_or_default();
+                last_err = if detail.is_empty() {
+                    format!("{label}: таймаут MASQUE (3.2с)")
+                } else {
+                    format!("{label}: таймаут MASQUE — {detail}")
+                };
             }
 
             let _ = child.start_kill();
@@ -632,8 +796,10 @@ impl WarpManager {
             }
         }
 
-        self.set_status(app, "error", &last_err).await;
-        Err(last_err)
+        if let Some(orig) = original_cfg.as_deref() {
+            let _ = std::fs::write(&cfg_path, orig);
+        }
+        self.activate_no_warp_fallback(app, &last_err).await
     }
 }
 
@@ -644,12 +810,17 @@ async fn verify_youtube_through_socks(port: u16) -> bool {
     };
     let Ok(client) = reqwest::Client::builder()
         .proxy(proxy)
-        .timeout(std::time::Duration::from_secs(5))
+        .timeout(std::time::Duration::from_secs(4))
         .user_agent("Mozilla/5.0")
         .build()
     else {
         return false;
     };
+    if let Ok(resp) = client.get("https://www.youtube.com/generate_204").send().await {
+        if resp.status().as_u16() < 500 {
+            return true;
+        }
+    }
     match client.head("https://www.youtube.com").send().await {
         Ok(resp) => resp.status().as_u16() < 500,
         Err(_) => false,

@@ -229,6 +229,31 @@ fn parse_yt_renderer(renderer: &Value) -> Option<Track> {
     }
 
     let cover_url = best_thumbnail(renderer);
+    let set_video_id = renderer
+        .get("playlistItemData")
+        .and_then(|p| p.get("playlistSetVideoId"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .or_else(|| {
+            renderer
+                .get("menu")
+                .and_then(|m| m.get("menuRenderer"))
+                .and_then(|mr| mr.get("items"))
+                .and_then(|arr| arr.as_array())
+                .and_then(|items| {
+                    items.iter().find_map(|item| {
+                        item.get("menuServiceItemRenderer")
+                            .and_then(|s| s.get("serviceEndpoint"))
+                            .and_then(|e| e.get("playlistEditEndpoint"))
+                            .and_then(|pe| pe.get("actions"))
+                            .and_then(|a| a.as_array())
+                            .and_then(|acts| acts.first())
+                            .and_then(|act| act.get("setVideoId"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string())
+                    })
+                })
+        });
 
     Some(Track {
         id: video_id,
@@ -241,7 +266,7 @@ fn parse_yt_renderer(renderer: &Value) -> Option<Track> {
         stream_url: None,
         liked: false,
         owner_id: None,
-        access_key: None,
+        access_key: set_video_id,
     })
 }
 
@@ -432,6 +457,11 @@ pub async fn search(query: &str, proxy: &ProxyConfig) -> anyhow::Result<Vec<Trac
             merged.extend(all);
         }
     }
+    if merged.is_empty() {
+        if let Ok(fb) = crate::yt_fallback::search_fallback(query).await {
+            merged.extend(fb);
+        }
+    }
     Ok(merged)
 }
 
@@ -598,13 +628,153 @@ pub async fn get_library_playlists(
         yt_browse("FEmusic_liked_playlists", Some(cookie), Some(sapisid), proxy)
     );
     let mut out = Vec::new();
-    if let Ok(home_val) = home_res {
-        collect_playlists_recursive(&home_val, &mut out);
-    }
     if let Ok(liked_val) = liked_res {
         collect_playlists_recursive(&liked_val, &mut out);
     }
+    if let Ok(home_val) = home_res {
+        collect_playlists_recursive(&home_val, &mut out);
+    }
     Ok(out)
+}
+
+pub async fn get_explore_playlists(
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Playlist>> {
+    let (explore_res, charts_res) = tokio::join!(
+        yt_browse("FEmusic_explore", cookie, sapisid, proxy),
+        yt_browse("FEmusic_charts", cookie, sapisid, proxy)
+    );
+    let mut out = Vec::new();
+    if let Ok(exp) = explore_res {
+        collect_playlists_recursive(&exp, &mut out);
+    }
+    if let Ok(ch) = charts_res {
+        collect_playlists_recursive(&ch, &mut out);
+    }
+    Ok(out)
+}
+
+async fn yt_authed_post(
+    endpoint: &str,
+    body: Value,
+    cookie: &str,
+    sapisid: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Value> {
+    if cookie.trim().is_empty() || sapisid.trim().is_empty() {
+        anyhow::bail!("Требуется вход в YouTube Music (cookie + SAPISID)");
+    }
+    let client = build_client(proxy, YT_UA)?;
+    let url = format!("https://music.youtube.com/youtubei/v1/{endpoint}?prettyPrint=false");
+    let resp = client
+        .post(&url)
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .header("X-Origin", "https://music.youtube.com")
+        .header("Cookie", cookie)
+        .header("Authorization", build_sapisid_auth(sapisid))
+        .json(&body)
+        .send()
+        .await?;
+
+    if !resp.status().is_success() {
+        let st = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        anyhow::bail!("YouTube Music API HTTP {st}: {}", text.chars().take(180).collect::<String>());
+    }
+    Ok(resp.json().await?)
+}
+
+pub async fn create_playlist(
+    title: &str,
+    description: &str,
+    cookie: &str,
+    sapisid: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<String> {
+    let body = json!({
+        "context": web_remix_context(),
+        "title": title,
+        "description": description,
+        "privacyStatus": "PRIVATE"
+    });
+    let resp = yt_authed_post("playlist/create", body, cookie, sapisid, proxy).await?;
+    resp.get("playlistId")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| anyhow::anyhow!("YouTube не вернул playlistId при создании плейлиста"))
+}
+
+pub async fn add_to_playlist(
+    playlist_id: &str,
+    video_id: &str,
+    cookie: &str,
+    sapisid: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<()> {
+    let clean_pl = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    let body = json!({
+        "context": web_remix_context(),
+        "playlistId": clean_pl,
+        "actions": [
+            {
+                "action": "ACTION_ADD_VIDEO",
+                "addedVideoId": video_id
+            }
+        ]
+    });
+    let resp = yt_authed_post("browse/edit_playlist", body, cookie, sapisid, proxy).await?;
+    if let Some(status) = resp.get("status").and_then(|v| v.as_str()) {
+        if !status.eq_ignore_ascii_case("STATUS_SUCCEEDED") {
+            anyhow::bail!("YouTube edit_playlist вернул статус: {status}");
+        }
+    }
+    Ok(())
+}
+
+pub async fn remove_from_playlist(
+    playlist_id: &str,
+    video_id: &str,
+    set_video_id: Option<&str>,
+    cookie: &str,
+    sapisid: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<()> {
+    let clean_pl = playlist_id.strip_prefix("VL").unwrap_or(playlist_id);
+    let mut resolved_set_id = set_video_id.map(|s| s.to_string());
+    if resolved_set_id.is_none() {
+        let browse_id = format!("VL{clean_pl}");
+        if let Ok(tracks) = get_playlist_tracks(&browse_id, Some(cookie), Some(sapisid), proxy).await {
+            if let Some(found) = tracks.into_iter().find(|t| t.id == video_id) {
+                resolved_set_id = found.access_key;
+            }
+        }
+    }
+
+    let mut action = json!({
+        "action": "ACTION_REMOVE_VIDEO",
+        "removedVideoId": video_id
+    });
+    if let Some(svid) = resolved_set_id {
+        if let Some(obj) = action.as_object_mut() {
+            obj.insert("setVideoId".to_string(), json!(svid));
+        }
+    }
+
+    let body = json!({
+        "context": web_remix_context(),
+        "playlistId": clean_pl,
+        "actions": [action]
+    });
+    let resp = yt_authed_post("browse/edit_playlist", body, cookie, sapisid, proxy).await?;
+    if let Some(status) = resp.get("status").and_then(|v| v.as_str()) {
+        if !status.eq_ignore_ascii_case("STATUS_SUCCEEDED") {
+            anyhow::bail!("YouTube edit_playlist вернул статус: {status}");
+        }
+    }
+    Ok(())
 }
 
 fn collect_next_tracks_recursive(val: &Value, out: &mut Vec<Track>, limit: usize) {
@@ -746,8 +916,22 @@ pub async fn get_playlist_tracks(
 ) -> anyhow::Result<Vec<Track>> {
     let mut tracks = Vec::new();
     if !browse_id.starts_with("RD") {
-        if let Ok(resp) = yt_browse(browse_id, cookie, sapisid, proxy).await {
-            collect_tracks_recursive(&resp, &mut tracks, 100);
+        let normalized_id = if browse_id.starts_with("PL") || browse_id.starts_with("OLAK") {
+            format!("VL{browse_id}")
+        } else {
+            browse_id.to_string()
+        };
+        if let Ok(resp) = yt_browse(&normalized_id, cookie, sapisid, proxy).await {
+            collect_tracks_recursive(&resp, &mut tracks, 250);
+            let mut cur_tok = extract_continuation_token(&resp);
+            for _ in 0..2 {
+                let Some(tok) = cur_tok else { break };
+                let Ok(next_resp) = yt_browse_continuation(&tok, cookie, sapisid, proxy).await else {
+                    break;
+                };
+                collect_tracks_recursive(&next_resp, &mut tracks, 250);
+                cur_tok = extract_continuation_token(&next_resp);
+            }
             if !tracks.is_empty() {
                 return Ok(tracks);
             }
@@ -876,6 +1060,10 @@ pub async fn resolve_stream_url(
                 return Ok((stream_url.trim().to_string(), ua));
             }
         }
+    }
+
+    if let Ok(fb) = crate::yt_fallback::resolve_stream_fallback(video_id).await {
+        return Ok(fb);
     }
 
     anyhow::bail!("Не удалось получить аудиопоток YouTube Music (проверьте прокси)")

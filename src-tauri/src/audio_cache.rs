@@ -14,6 +14,11 @@ const OPUS_BITRATE: &str = "96k";
 const MIN_VALID_BYTES: u64 = 4096;
 
 static OFFLINE_DIR_OVERRIDE: OnceLock<RwLock<Option<PathBuf>>> = OnceLock::new();
+static BASE_CACHE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_base_cache_dir(dir: PathBuf) {
+    let _ = BASE_CACHE_DIR.set(dir);
+}
 
 pub fn set_offline_dir_override(dir: Option<&str>) {
     let lock = OFFLINE_DIR_OVERRIDE.get_or_init(|| RwLock::new(None));
@@ -33,7 +38,11 @@ pub fn tracks_cache_dir() -> PathBuf {
             }
         }
     }
-    let base = dirs::cache_dir().unwrap_or_else(|| PathBuf::from("/tmp"));
+    let base = BASE_CACHE_DIR
+        .get()
+        .cloned()
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(|| PathBuf::from("/tmp"));
     base.join("unimusic").join("tracks")
 }
 
@@ -253,10 +262,9 @@ pub async fn cache_track_opus(
     ff.creation_flags(0x08000000);
     let output = ff.output().await;
 
-    let _ = tokio::fs::remove_file(&src_tmp).await;
-
     match output {
         Ok(out) if out.status.success() => {
+            let _ = tokio::fs::remove_file(&src_tmp).await;
             let meta = tokio::fs::metadata(&opus_tmp).await?;
             if meta.len() < MIN_VALID_BYTES {
                 let _ = tokio::fs::remove_file(&opus_tmp).await;
@@ -268,12 +276,21 @@ pub async fn cache_track_opus(
             Ok(final_path)
         }
         Ok(out) => {
+            let _ = tokio::fs::remove_file(&src_tmp).await;
             let _ = tokio::fs::remove_file(&opus_tmp).await;
             let err = String::from_utf8_lossy(&out.stderr);
             anyhow::bail!("ffmpeg завершился с кодом {:?}: {}", out.status.code(), err.trim());
         }
         Err(e) => {
             let _ = tokio::fs::remove_file(&opus_tmp).await;
+            // On Android (no ffmpeg binary), keep the downloaded stream directly — ExoPlayer sniffs container format.
+            if cfg!(target_os = "android") && tokio::fs::metadata(&src_tmp).await.map(|m| m.len() >= MIN_VALID_BYTES).unwrap_or(false) {
+                tokio::fs::rename(&src_tmp, &final_path).await?;
+                save_track_metadata(&dir, &key, track);
+                let _ = enforce_cache_limit(&dir, max_mb);
+                return Ok(final_path);
+            }
+            let _ = tokio::fs::remove_file(&src_tmp).await;
             Err(e.into())
         }
     }

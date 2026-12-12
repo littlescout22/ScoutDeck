@@ -376,6 +376,45 @@ pub async fn search(
         .collect())
 }
 
+fn parse_vk_playlist(item: &Value, default_owner_id: i64) -> Option<Playlist> {
+    let id = item.get("id").and_then(|v| v.as_i64())?;
+    let o_id = item
+        .get("owner_id")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(default_owner_id);
+    let title = item
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("Плейлист")
+        .to_string();
+    let count = item.get("count").and_then(|v| v.as_u64()).map(|c| c as u32);
+    let access_key = item
+        .get("access_key")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let cover_url = item
+        .get("photo")
+        .or_else(|| item.get("thumbs").and_then(|t| t.as_array()).and_then(|a| a.first()))
+        .and_then(|p| {
+            p.get("photo_600")
+                .or_else(|| p.get("photo_300"))
+                .or_else(|| p.get("photo_270"))
+        })
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+
+    Some(Playlist {
+        id: id.to_string(),
+        source: Source::Vk,
+        title,
+        subtitle: format!("VK • {} треков", count.unwrap_or(0)),
+        cover_url,
+        track_count: count,
+        owner_id: Some(o_id),
+        access_key,
+    })
+}
+
 pub async fn get_playlists(
     token: &str,
     owner_id: i64,
@@ -395,44 +434,90 @@ pub async fn get_playlists(
         .cloned()
         .unwrap_or_default();
 
-    let mut out = Vec::new();
-    for item in items {
-        let Some(id) = item.get("id").and_then(|v| v.as_i64()) else {
-            continue;
-        };
-        let o_id = item.get("owner_id").and_then(|v| v.as_i64()).unwrap_or(owner_id);
-        let title = item
-            .get("title")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Плейлист")
-            .to_string();
-        let count = item.get("count").and_then(|v| v.as_u64()).map(|c| c as u32);
-        let access_key = item
-            .get("access_key")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let cover_url = item
-            .get("photo")
-            .and_then(|p| {
-                p.get("photo_600")
-                    .or_else(|| p.get("photo_300"))
-                    .or_else(|| p.get("photo_270"))
-            })
-            .and_then(|u| u.as_str())
-            .map(|s| s.to_string());
+    Ok(items
+        .iter()
+        .filter_map(|item| parse_vk_playlist(item, owner_id))
+        .collect())
+}
 
-        out.push(Playlist {
-            id: id.to_string(),
-            source: Source::Vk,
-            title,
-            subtitle: format!("VK • {} треков", count.unwrap_or(0)),
-            cover_url,
-            track_count: count,
-            owner_id: Some(o_id),
-            access_key,
-        });
+pub async fn get_selections_playlists(
+    token: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Playlist>> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+
+    if let Ok(resp) = vk_call(
+        "audio.getCatalog",
+        &[("extended", "1".into()), ("count", "20".into())],
+        token,
+        proxy,
+    )
+    .await
+    {
+        if let Some(items) = resp.get("items").and_then(|v| v.as_array()) {
+            for block in items {
+                if let Some(pls) = block.get("playlists").and_then(|v| v.as_array()) {
+                    for p in pls {
+                        if let Some(parsed) = parse_vk_playlist(p, 0) {
+                            let key = format!("{}_{}", parsed.owner_id.unwrap_or(0), parsed.id);
+                            if seen.insert(key) {
+                                out.push(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
+
+    if out.len() < 4 {
+        for q in ["Новинки", "Чарт", "Популярное", "Рок"] {
+            if let Ok(resp) = vk_call(
+                "audio.searchPlaylists",
+                &[("q", q.to_string()), ("count", "6".into())],
+                token,
+                proxy,
+            )
+            .await
+            {
+                if let Some(items) = resp.get("items").and_then(|v| v.as_array()) {
+                    for p in items {
+                        if let Some(parsed) = parse_vk_playlist(p, 0) {
+                            let key = format!("{}_{}", parsed.owner_id.unwrap_or(0), parsed.id);
+                            if seen.insert(key) {
+                                out.push(parsed);
+                            }
+                        }
+                    }
+                }
+            }
+            if out.len() >= 16 {
+                break;
+            }
+        }
+    }
+
     Ok(out)
+}
+
+pub async fn add_track_to_vk(
+    token: &str,
+    owner_id: i64,
+    audio_id: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<()> {
+    let _ = vk_call(
+        "audio.add",
+        &[
+            ("owner_id", owner_id.to_string()),
+            ("audio_id", audio_id.to_string()),
+        ],
+        token,
+        proxy,
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn get_playlist_tracks(

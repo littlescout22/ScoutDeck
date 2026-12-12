@@ -126,6 +126,8 @@ pub struct WarpSavedProfile {
     pub http2: bool,
     pub sni: Option<String>,
     pub endpoint: Option<String>,
+    #[serde(default)]
+    pub insecure: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +160,14 @@ pub struct AppConfig {
     pub bg_effect: String,
     #[serde(default)]
     pub warp_profile: Option<WarpSavedProfile>,
+    #[serde(default)]
+    pub saved_yt_playlist_id: Option<String>,
+    #[serde(default = "default_true")]
+    pub auto_wave: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_bg_effect() -> String {
@@ -191,6 +201,8 @@ impl Default for AppConfig {
             autostart: false,
             bg_effect: default_bg_effect(),
             warp_profile: None,
+            saved_yt_playlist_id: None,
+            auto_wave: true,
         }
     }
 }
