@@ -150,7 +150,7 @@ function applyTheme(theme, accent, gameMode, bgEffect) {
   const safeBg = isAndroidEnv ? 'clean' : (bgEffect || appConfig?.bg_effect || 'orbs');
   document.documentElement.setAttribute('data-bg', safeBg);
   if (isAndroidEnv) {
-    const mobileAccent = accent || '#f5b942';
+    const mobileAccent = accent || '#ffcc26';
     document.documentElement.style.setProperty('--accent', mobileAccent);
     document.documentElement.style.setProperty('--accent-soft', hexToRgba(mobileAccent, 0.16));
     document.documentElement.style.setProperty('--accent-glow', hexToRgba(mobileAccent, 0.34));
@@ -626,31 +626,57 @@ function renderPlaylistView(tracks, title, options = {}) {
   let visibleLimit = pageSize;
   let filtered = tracks || [];
 
-  contentEl.innerHTML = `
-    ${prefixHtml}
-    <div class="home-section-head" style="margin-bottom:14px;">
-      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-        ${onBack ? `<button id="pv-back-btn" class="pill-action-btn">← Назад</button>` : ''}
-        <div>
-          <h2 style="margin:0;">${esc(title)}</h2>
-          <p class="section-sub" id="pv-stats">${subtitle ? esc(subtitle) : `${tracks.length} треков · ${fmtTotalDuration(tracks)}`}</p>
+  contentEl.innerHTML = isAndroidEnv
+    ? `
+      ${prefixHtml}
+      <div class="mobile-pl-header">
+        <div class="mobile-pl-top">
+          ${onBack ? `<button id="pv-back-btn" class="glass-icon-btn" aria-label="Назад">←</button>` : ''}
+          <div style="min-width:0; flex:1;">
+            <h2 style="margin:0; font-size:20px; font-weight:700;">${esc(title)}</h2>
+            <p class="section-sub" id="pv-stats" style="margin:2px 0 0;">${subtitle ? esc(subtitle) : `${tracks.length} треков · ${fmtTotalDuration(tracks)}`}</p>
+          </div>
+          ${onRefresh ? `<button id="pv-refresh-btn" class="glass-icon-btn" aria-label="Обновить">↻</button>` : ''}
+        </div>
+        <div class="mobile-pl-actions">
+          <button id="pv-play-btn" class="primary-btn" style="flex:1;">▶ Слушать</button>
+          <button id="pv-shuffle-btn" class="secondary-btn" aria-label="Перемешать" title="Слушать вперемешку">🔀</button>
+          ${allowCacheAll && tracks.length > 0 ? `<button id="pv-cache-all-btn" class="secondary-btn" aria-label="Сохранить оффлайн" title="Сохранить оффлайн">⬇</button>` : ''}
         </div>
       </div>
-      <div class="home-section-actions">
-        <button id="pv-shuffle-btn" class="pill-action-btn primary">🔀 Слушать вперемешку</button>
-        <button id="pv-play-btn" class="pill-action-btn">▶ По порядку</button>
-        ${allowCacheAll && tracks.length > 0 ? `<button id="pv-cache-all-btn" class="pill-action-btn">⬇ Сохранить оффлайн</button>` : ''}
-        ${onRefresh ? `<button id="pv-refresh-btn" class="pill-action-btn">↻ Обновить</button>` : ''}
+      ${showFilter && tracks.length > 8 ? `
+        <div style="margin-bottom:10px;">
+          <input id="pv-filter-input" class="text-input" type="text" style="width:100%;" placeholder="Поиск в плейлисте..." />
+        </div>
+      ` : ''}
+      <div id="pv-list-container"></div>
+      <div id="pv-more-container" style="display:flex; justify-content:center; gap:8px; margin-top:14px;"></div>
+    `
+    : `
+      ${prefixHtml}
+      <div class="home-section-head" style="margin-bottom:14px;">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+          ${onBack ? `<button id="pv-back-btn" class="pill-action-btn">← Назад</button>` : ''}
+          <div>
+            <h2 style="margin:0;">${esc(title)}</h2>
+            <p class="section-sub" id="pv-stats">${subtitle ? esc(subtitle) : `${tracks.length} треков · ${fmtTotalDuration(tracks)}`}</p>
+          </div>
+        </div>
+        <div class="home-section-actions">
+          <button id="pv-shuffle-btn" class="pill-action-btn primary">🔀 Слушать вперемешку</button>
+          <button id="pv-play-btn" class="pill-action-btn">▶ По порядку</button>
+          ${allowCacheAll && tracks.length > 0 ? `<button id="pv-cache-all-btn" class="pill-action-btn">⬇ Сохранить оффлайн</button>` : ''}
+          ${onRefresh ? `<button id="pv-refresh-btn" class="pill-action-btn">↻ Обновить</button>` : ''}
+        </div>
       </div>
-    </div>
-    ${showFilter && tracks.length > 8 ? `
-      <div style="margin-bottom:12px;">
-        <input id="pv-filter-input" class="text-input" type="text" style="width:100%;" placeholder="Быстрый фильтр по названию или артисту..." />
-      </div>
-    ` : ''}
-    <div id="pv-list-container"></div>
-    <div id="pv-more-container" style="display:flex; justify-content:center; gap:8px; margin-top:14px;"></div>
-  `;
+      ${showFilter && tracks.length > 8 ? `
+        <div style="margin-bottom:12px;">
+          <input id="pv-filter-input" class="text-input" type="text" style="width:100%;" placeholder="Быстрый фильтр по названию или артисту..." />
+        </div>
+      ` : ''}
+      <div id="pv-list-container"></div>
+      <div id="pv-more-container" style="display:flex; justify-content:center; gap:8px; margin-top:14px;"></div>
+    `;
 
   if (prefixHtml) bindMobileSubtabs();
   const listContainer = document.getElementById('pv-list-container');
@@ -1608,7 +1634,7 @@ async function renderSettings() {
   const vkConnected = Boolean(appConfig.vk_cookie || appConfig.vk_token);
   const ytConnected = Boolean(appConfig.yt_cookie && appConfig.yt_sapisid);
   let selectedTheme = appConfig.theme === 'liquid-glass' ? 'retro' : (appConfig.theme || 'obsidian');
-  let selectedAccent = appConfig.accent_color || (isAndroidEnv ? '#f5b942' : '#e5a95c');
+  let selectedAccent = appConfig.accent_color || (isAndroidEnv ? '#ffcc26' : '#e5a95c');
   let selectedDeckVisual = appConfig.deck_visual || (isAndroidEnv ? 'cover' : 'vinyl');
   let selectedBgEffect = appConfig.bg_effect || 'orbs';
   let ytMode = appConfig.proxies.yt.mode || 'direct';
@@ -1617,12 +1643,12 @@ async function renderSettings() {
 
   const accents = isAndroidEnv
     ? [
-        ['#f5b942', 'Янтарное золото'],
+        ['#ffcc26', 'Яндекс Золото'],
         ['#38bdf8', 'Электрик циан'],
         ['#34d399', 'Изумруд'],
         ['#ff3b5c', 'Нео-кримсон'],
         ['#a78bfa', 'Синтвейв'],
-        ['#e4e4e7', 'Платина']
+        ['#f4f4f5', 'Платина']
       ]
     : [
         ['#f5b942', 'Янтарное золото'],
@@ -1638,10 +1664,10 @@ async function renderSettings() {
         <div class="proxy-row">
           <label>Тема оформления</label>
           <div class="seg-control" id="theme-seg" style="flex-wrap:wrap;">
-            <button type="button" class="seg-btn ${selectedTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian">Obsidian Velvet</button>
-            <button type="button" class="seg-btn ${selectedTheme === 'cyber-deck' ? 'active' : ''}" data-theme="cyber-deck">Cyber Deck</button>
-            <button type="button" class="seg-btn ${selectedTheme === 'retro' ? 'active' : ''}" data-theme="retro">Retro CRT</button>
-            <button type="button" class="seg-btn ${selectedTheme === 'minimal-zen' ? 'active' : ''}" data-theme="minimal-zen">Minimal Zen</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian">Яндекс Dark</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'cyber-deck' ? 'active' : ''}" data-theme="cyber-deck">Полночь</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'retro' ? 'active' : ''}" data-theme="retro">Изумруд</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'minimal-zen' ? 'active' : ''}" data-theme="minimal-zen">Графит</button>
           </div>
         </div>`
     : `
@@ -1805,7 +1831,7 @@ async function renderSettings() {
         <p class="section-sub" style="margin-bottom:10px;">Сжатие в Opus (~96 кбит/с) экономит память телефона и работает без интернета.</p>
         <div style="display:flex; flex-direction:column; gap:10px;">
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
-            <input id="cfg-cache-tracks" type="checkbox" ${appConfig.cache_tracks !== false ? 'checked' : ''} />
+            <input id="cfg-cache-tracks" type="checkbox" ${appConfig.cache_tracks === true ? 'checked' : ''} />
             <span>Автоматически сохранять прослушанные треки</span>
           </label>
           <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
@@ -1887,7 +1913,7 @@ async function renderSettings() {
       spin_vinyl: document.getElementById('cfg-spin')?.checked ?? true,
       normalize_audio: document.getElementById('cfg-norm')?.checked ?? false,
       auto_wave: document.getElementById('cfg-auto-wave')?.checked ?? true,
-      cache_tracks: document.getElementById('cfg-cache-tracks')?.checked ?? true,
+      cache_tracks: document.getElementById('cfg-cache-tracks')?.checked ?? false,
       cache_max_mb: cacheMaxMb,
       offline_dir: document.getElementById('cfg-offline-dir') ? (document.getElementById('cfg-offline-dir').value.trim() || null) : (appConfig.offline_dir || null),
       proxies: {
@@ -1962,10 +1988,10 @@ async function renderSettings() {
       selectedTheme = btn.dataset.theme;
       if (isAndroidEnv) {
         const themeDefaultAccent = {
-          'obsidian': '#f5b942',
+          'obsidian': '#ffcc26',
           'cyber-deck': '#38bdf8',
           'retro': '#34d399',
-          'minimal-zen': '#e4e4e7'
+          'minimal-zen': '#f4f4f5'
         };
         if (themeDefaultAccent[selectedTheme]) {
           selectedAccent = themeDefaultAccent[selectedTheme];
@@ -2104,7 +2130,7 @@ async function renderSettings() {
       spin_vinyl: document.getElementById('cfg-spin')?.checked ?? true,
       normalize_audio: document.getElementById('cfg-norm')?.checked ?? false,
       auto_wave: document.getElementById('cfg-auto-wave')?.checked ?? true,
-      cache_tracks: document.getElementById('cfg-cache-tracks')?.checked ?? true,
+      cache_tracks: document.getElementById('cfg-cache-tracks')?.checked ?? false,
       cache_max_mb: cacheMaxMb,
       offline_dir: document.getElementById('cfg-offline-dir') ? (document.getElementById('cfg-offline-dir').value.trim() || null) : (appConfig.offline_dir || null),
       proxies: {
@@ -2892,7 +2918,7 @@ function syncDeckOptionsUI() {
   if (!appConfig) return;
   if (optSpinVinyl) optSpinVinyl.checked = appConfig.spin_vinyl !== false;
   if (optNormalize) optNormalize.checked = Boolean(appConfig.normalize_audio);
-  if (optCacheTracks) optCacheTracks.checked = appConfig.cache_tracks !== false;
+  if (optCacheTracks) optCacheTracks.checked = appConfig.cache_tracks === true;
   syncDeckModeButtons();
 }
 
@@ -3411,6 +3437,10 @@ document.getElementById('btn-ota-install')?.addEventListener('click', () => {
 
 function initMobileGestures() {
   if (!isAndroidEnv || !vinylDeck) return;
+  const deckOptsEl = document.getElementById('deck-options-popover');
+  if (deckOptsEl && deckOptsEl.parentElement !== document.body) {
+    document.body.appendChild(deckOptsEl);
+  }
   let startX = 0;
   let startY = 0;
   let dx = 0;

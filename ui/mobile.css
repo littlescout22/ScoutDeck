@@ -175,18 +175,18 @@
    ============================================================================ */
 @media (max-width: 768px) {
   html.is-android[data-theme] {
-    --bg-base: #0b0d12 !important;
-    --panel-bg: #141822 !important;
-    --card-bg: #171c28 !important;
-    --card-hover: #202738 !important;
-    --border: rgba(255, 255, 255, 0.08) !important;
-    --specular: rgba(255, 255, 255, 0.14) !important;
-    --text: #f4f6fb !important;
-    --text-dim: #949bb2 !important;
-    --ctrl-radius: 10px !important;
-    --pill-radius: 10px !important;
-    --seg-radius: 10px !important;
-    --panel-radius: 16px !important;
+    --bg-base: #0a0b0e !important;
+    --panel-bg: #15171e !important;
+    --card-bg: #1c1f28 !important;
+    --card-hover: #252936 !important;
+    --border: rgba(255, 255, 255, 0.06) !important;
+    --specular: rgba(255, 255, 255, 0.1) !important;
+    --text: #ffffff !important;
+    --text-dim: #8e95a8 !important;
+    --ctrl-radius: 12px !important;
+    --pill-radius: 12px !important;
+    --seg-radius: 12px !important;
+    --panel-radius: 18px !important;
     --blur: none !important;
   }
 
@@ -195,30 +195,37 @@
   html.is-android *::after {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+    text-transform: none !important;
+    font-family: -apple-system, BlinkMacSystemFont, 'Roboto', 'Inter', sans-serif !important;
+  }
+
+  html.is-android .source-badge.tactical {
+    text-transform: uppercase !important;
+    font-family: ui-monospace, 'JetBrains Mono', monospace !important;
   }
 
   html.is-android[data-theme="cyber-deck"] {
-    --bg-base: #0a1020 !important;
-    --panel-bg: #121c36 !important;
-    --card-bg: #162242 !important;
-    --card-hover: #1e2e58 !important;
-    --border: rgba(56, 189, 248, 0.28) !important;
+    --bg-base: #090e1c !important;
+    --panel-bg: #121b33 !important;
+    --card-bg: #182342 !important;
+    --card-hover: #213058 !important;
+    --border: rgba(56, 189, 248, 0.18) !important;
   }
 
   html.is-android[data-theme="retro"] {
-    --bg-base: #07160f !important;
-    --panel-bg: #0f261b !important;
-    --card-bg: #133022 !important;
-    --card-hover: #1a402e !important;
-    --border: rgba(52, 211, 153, 0.28) !important;
+    --bg-base: #08130e !important;
+    --panel-bg: #10241b !important;
+    --card-bg: #153024 !important;
+    --card-hover: #1d4030 !important;
+    --border: rgba(52, 211, 153, 0.18) !important;
   }
 
   html.is-android[data-theme="minimal-zen"] {
-    --bg-base: #141418 !important;
-    --panel-bg: #1e1e24 !important;
-    --card-bg: #24242b !important;
-    --card-hover: #2e2e37 !important;
-    --border: rgba(255, 255, 255, 0.14) !important;
+    --bg-base: #131316 !important;
+    --panel-bg: #1d1d22 !important;
+    --card-bg: #25252c !important;
+    --card-hover: #303039 !important;
+    --border: rgba(255, 255, 255, 0.1) !important;
   }
 
   html.is-android[data-theme] body {
@@ -547,8 +554,12 @@
   }
 
   html.is-android[data-theme] .track-row.active {
-    background: var(--panel-bg, #141822) !important;
-    border-color: rgba(245, 185, 66, 0.28) !important;
+    background: var(--accent-soft, rgba(255, 204, 38, 0.14)) !important;
+    border-color: transparent !important;
+  }
+
+  html.is-android[data-theme] .track-row.active .track-title {
+    color: var(--accent, #ffcc26) !important;
   }
 
   html.is-android[data-theme] .track-row .track-idx,
@@ -759,7 +770,7 @@
     display: none !important;
   }
 
-  /* Fullscreen Now Playing Sheet */
+  /* Fullscreen Now Playing Sheet (100% Opaque Yandex Music Style) */
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
     position: fixed !important;
     inset: 0 !important;
@@ -772,7 +783,8 @@
     border-radius: 0 !important;
     border: none !important;
     clip-path: none !important;
-    background: linear-gradient(180deg, var(--accent-soft, rgba(245, 185, 66, 0.12)) 0%, var(--panel-bg, #141822) 26%, var(--bg-base, #0b0d12) 72%) !important;
+    background-color: var(--bg-base, #0a0b0e) !important;
+    background-image: radial-gradient(circle at 50% 24%, var(--accent-soft, rgba(255, 204, 38, 0.16)), transparent 62%) !important;
     display: flex !important;
     flex-direction: column !important;
     align-items: stretch !important;
@@ -782,6 +794,13 @@
     overflow-y: auto !important;
     overflow-x: hidden !important;
   }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mobile-header { order: 1; }
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-stage { order: 2; }
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta { order: 3; }
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-progress { order: 4; }
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-controls { order: 5; }
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-bottom-tools { order: 6; }
 
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-mobile-deck-toggle,
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-mobile-queue {
@@ -979,7 +998,7 @@
     font-weight: 600 !important;
   }
 
-  /* Bottom Sheet for Deck Options (Zero Blur Lag) */
+  /* Bottom Sheet for Deck Options (High Contrast) */
   html.is-android[data-theme] .deck-options-popover:not(.hidden) {
     position: fixed !important;
     left: 0 !important;
@@ -991,14 +1010,52 @@
     max-width: 100% !important;
     max-height: 78dvh !important;
     overflow-y: auto !important;
-    border-radius: 20px 20px 0 0 !important;
-    padding: 16px 18px calc(24px + env(safe-area-inset-bottom, 0px)) !important;
-    background: var(--panel-bg, #141822) !important;
+    border-radius: 22px 22px 0 0 !important;
+    padding: 18px 18px calc(24px + env(safe-area-inset-bottom, 0px)) !important;
+    background-color: var(--panel-bg, #15171e) !important;
+    color: var(--text, #ffffff) !important;
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
     border: none !important;
-    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.14)) !important;
-    box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.72) !important;
+    border-top: 1px solid var(--border, rgba(255, 255, 255, 0.1)) !important;
+    box-shadow: 0 -18px 48px rgba(0, 0, 0, 0.8) !important;
+  }
+
+  html.is-android[data-theme] .deck-options-popover .deck-opt-btn {
+    background: var(--card-bg, #1c1f28) !important;
+    color: var(--text, #ffffff) !important;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.08)) !important;
+    border-radius: 12px !important;
+    min-height: 46px !important;
+  }
+
+  html.is-android[data-theme] .deck-options-popover label,
+  html.is-android[data-theme] .deck-options-popover span {
+    color: var(--text, #ffffff) !important;
+  }
+
+  .mobile-pl-header {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+
+  .mobile-pl-top {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .mobile-pl-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .mobile-pl-actions .secondary-btn {
+    min-width: 48px;
+    padding: 0 14px;
   }
 
   html.is-android .mobile-only-opt {

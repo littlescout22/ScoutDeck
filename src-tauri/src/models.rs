@@ -190,7 +190,11 @@ impl Default for AppConfig {
             minimize_to_tray: false,
             volume: 85.0,
             theme: "obsidian".to_string(),
-            accent_color: "#e5a95c".to_string(),
+            accent_color: if cfg!(target_os = "android") {
+                "#ffcc26".to_string()
+            } else {
+                "#e5a95c".to_string()
+            },
             deck_visual: if cfg!(target_os = "android") {
                 "cover".to_string()
             } else {
@@ -202,7 +206,7 @@ impl Default for AppConfig {
             normalize_audio: false,
             eq_preset: "flat".to_string(),
             eq_bands: vec![0.0; 10],
-            cache_tracks: true,
+            cache_tracks: false,
             cache_max_mb: 1024,
             offline_dir: None,
             custom_yt_playlists: Vec::new(),
