@@ -238,8 +238,17 @@ class AudioService : MediaSessionService() {
             }
         }
 
+        val ua = userAgent ?: "Mozilla/5.0 (Linux; Android 13) ScoutDeck/2.0"
         val httpFactory = OkHttpDataSource.Factory(okBuilder.build())
-            .setUserAgent(userAgent ?: "Mozilla/5.0 (Linux; Android 13) ScoutDeck/2.0")
+            .setUserAgent(ua)
+        if (url.contains("googlevideo.com") && ua.startsWith("Mozilla/")) {
+            httpFactory.setDefaultRequestProperties(
+                mapOf(
+                    "Origin" to "https://music.youtube.com",
+                    "Referer" to "https://music.youtube.com/"
+                )
+            )
+        }
         val dataSourceFactory = DefaultDataSource.Factory(this, httpFactory)
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory)
 

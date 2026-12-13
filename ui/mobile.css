@@ -1022,4 +1022,95 @@
     border-radius: 16px !important;
     clip-path: none !important;
   }
+
+  /* Simplify Mobile Section Headers */
+  html[data-theme] .home-section-head {
+    gap: 8px !important;
+    margin-bottom: 10px !important;
+  }
+
+  html[data-theme] .home-section-head h2 {
+    font-size: 18px !important;
+    letter-spacing: -0.01em !important;
+  }
+
+  html[data-theme] .home-section-head .section-sub {
+    display: none !important;
+  }
+
+  html[data-theme] #btn-my-shuffle,
+  html[data-theme] #btn-my-refresh,
+  html[data-theme] #btn-vk-shuffle,
+  html[data-theme] #btn-charts-shuffle {
+    display: none !important;
+  }
+
+  /* Smooth GPU-Only Mobile Animations & Tactile Feedback */
+  @keyframes mobileViewIn {
+    from {
+      opacity: 0;
+      transform: translateY(6px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  @keyframes mobileSheetUp {
+    from {
+      opacity: 0;
+      transform: translateY(22px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  html[data-theme] .content-scroll > * {
+    animation: mobileViewIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
+    animation: mobileSheetUp 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  html[data-theme] .track-action-sheet:not(.hidden),
+  html[data-theme] .deck-options-popover:not(.hidden) {
+    animation: mobileSheetUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  }
+
+  html[data-theme] .track-row,
+  html[data-theme] .nav-tab,
+  html[data-theme] .play-orb,
+  html[data-theme] .primary-btn,
+  html[data-theme] .secondary-btn,
+  html[data-theme] .mobile-mix-card {
+    transition: transform 0.14s ease, background-color 0.16s ease, opacity 0.16s ease !important;
+  }
+
+  html[data-theme] .track-row:active,
+  html[data-theme] .mobile-mix-card:active {
+    transform: scale(0.985) !important;
+  }
+
+  html[data-theme] .nav-tab:active,
+  html[data-theme] .primary-btn:active,
+  html[data-theme] .secondary-btn:active {
+    transform: scale(0.96) !important;
+  }
+
+  html[data-theme] .play-orb:active {
+    transform: scale(0.92) !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    html[data-theme] .content-scroll > *,
+    html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded,
+    html[data-theme] .track-action-sheet:not(.hidden),
+    html[data-theme] .deck-options-popover:not(.hidden) {
+      animation: none !important;
+    }
+  }
 }

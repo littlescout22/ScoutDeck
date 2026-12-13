@@ -1123,10 +1123,17 @@ async fn resolve_via_innertube(
 pub async fn resolve_via_innertube_only(
     video_id: &str,
     proxy: &ProxyConfig,
-) -> Option<(String, String)> {
+) -> Option<(String, String, Option<String>)> {
     resolve_via_innertube(video_id, proxy, 0)
         .await
-        .map(|(u, ua, _)| (u, ua))
+        .map(|(u, ua, is_direct)| {
+            let pb_proxy = if is_direct {
+                None
+            } else {
+                crate::config::mpv_proxy_arg(proxy)
+            };
+            (u, ua, pb_proxy)
+        })
 }
 
 pub async fn resolve_stream_with_route(
@@ -1141,10 +1148,78 @@ pub async fn resolve_stream_with_route(
         };
         return Ok((url, ua, playback_proxy));
     }
-    let (url, ua) = resolve_stream_url(video_id, proxy).await?;
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(hit) = resolve_via_ytdlp(video_id, proxy).await {
+            return Ok(hit);
+        }
+    }
+    let (url, ua) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await?;
     Ok((url, ua, crate::config::mpv_proxy_arg(proxy)))
 }
 
+#[cfg(not(target_os = "android"))]
+async fn resolve_via_ytdlp(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> Option<(String, String, Option<String>)> {
+    let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
+    let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
+    let mut proxy_attempts: Vec<Option<String>> = Vec::new();
+    if proxy.mode == crate::models::ProxyMode::Warp {
+        proxy_attempts.push(None);
+        if let Some(p) = crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()) {
+            proxy_attempts.push(Some(p));
+        }
+    } else {
+        proxy_attempts.push(crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()));
+    }
+
+    for p_opt in proxy_attempts {
+        let mut cmd = tokio::process::Command::new(&ytdlp_bin);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        cmd.arg("-f")
+            .arg("bestaudio/best")
+            .arg("--print")
+            .arg("%(url)s")
+            .arg("--print")
+            .arg("%(http_headers.User-Agent)s")
+            .arg("--no-warnings")
+            .arg("--no-playlist")
+            .arg("--no-check-certificates")
+            .kill_on_drop(true);
+
+        if std::path::Path::new("/usr/bin/node").exists() {
+            cmd.arg("--js-runtimes").arg("node:/usr/bin/node");
+        }
+        if let Some(ref p) = p_opt {
+            cmd.arg("--proxy").arg(p);
+        }
+        cmd.arg(&yt_url);
+
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let mut lines = stdout.lines();
+                if let Some(stream_url) = lines.find(|l| l.starts_with("http")) {
+                    let ua = lines
+                        .next()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != "NA")
+                        .unwrap_or(YT_UA)
+                        .to_string();
+                    return Some((stream_url.trim().to_string(), ua, p_opt));
+                }
+            }
+        }
+    }
+    None
+}
+
+#[allow(dead_code)]
 pub async fn resolve_stream_url(
     video_id: &str,
     proxy: &ProxyConfig,

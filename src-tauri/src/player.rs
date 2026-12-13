@@ -184,14 +184,12 @@ impl MpvEngine {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
                             MpvCmd::Load { url, proxy, user_agent } => {
-                                if let Some(p) = proxy {
-                                    let c = json!({"command": ["set_property", "http-proxy", p]}).to_string() + "\n";
-                                    let _ = writer.write_all(c.as_bytes()).await;
-                                }
-                                if let Some(ua) = user_agent {
-                                    let c = json!({"command": ["set_property", "user-agent", ua]}).to_string() + "\n";
-                                    let _ = writer.write_all(c.as_bytes()).await;
-                                }
+                                let p_val = proxy.unwrap_or_default();
+                                let c = json!({"command": ["set_property", "http-proxy", p_val]}).to_string() + "\n";
+                                let _ = writer.write_all(c.as_bytes()).await;
+                                let ua_val = user_agent.unwrap_or_else(|| "mpv".to_string());
+                                let c_ua = json!({"command": ["set_property", "user-agent", ua_val]}).to_string() + "\n";
+                                let _ = writer.write_all(c_ua.as_bytes()).await;
                                 let load = json!({"command": ["loadfile", url, "replace"]}).to_string() + "\n";
                                 let _ = writer.write_all(load.as_bytes()).await;
                                 let unpause = json!({"command": ["set_property", "pause", false]}).to_string() + "\n";

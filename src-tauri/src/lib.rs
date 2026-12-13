@@ -2238,8 +2238,8 @@ async fn resolve_yt_stream_smart(
 ) -> anyhow::Result<(String, String, Option<String>)> {
     #[cfg(target_os = "android")]
     {
-        if let Some(hit) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
-            return Ok((hit.0, hit.1, mpv_proxy_arg(yt_proxy)));
+        if let Some((u, ua, px)) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
+            return Ok((u, ua, px));
         }
         match resolve_yt_via_android_webview(app, video_id).await {
             Ok((u, ua)) => return Ok((u, ua, None)),
