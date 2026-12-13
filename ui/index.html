@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ScoutDeck Beta</title>
   <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="mobile.css" />
 </head>
 <body>
   <div id="ambient-bg" class="ambient-bg">
@@ -51,7 +52,7 @@
         <svg class="nav-tab-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/></svg>
         <span class="nav-tab-label">Музыка</span>
       </button>
-      <button class="nav-tab" data-view="playlists" role="tab" aria-selected="false">
+      <button class="nav-tab nav-tab-mobile-hidden" data-view="playlists" role="tab" aria-selected="false">
         <svg class="nav-tab-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M4 6H2v14c0 1.1.9 2 2 2h14v-2H4V6zm16-4H8c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-1 9h-4v4h-2v-4H9V9h4V5h2v4h4v2z"/></svg>
         <span class="nav-tab-label">Плейлисты</span>
       </button>
@@ -121,14 +122,26 @@
 
     <!-- Right Turntable Deck (Vinyl Stage) -->
     <aside class="vinyl-deck" id="vinyl-deck">
-      <button id="btn-mobile-deck-toggle" type="button" class="mobile-deck-toggle" aria-label="Развернуть или свернуть плеер" aria-expanded="false">▲</button>
       <div class="mobile-mini-progress" aria-hidden="true"><div id="mobile-mini-progress-fill" class="mobile-mini-progress-fill"></div></div>
-      <div class="deck-mode-switch" id="deck-mode-switch">
-        <button type="button" class="deck-mode-btn active" data-deck-mode="vinyl">Винил</button>
-        <button type="button" class="deck-mode-btn" data-deck-mode="equalizer">Спектр</button>
-        <button type="button" class="deck-mode-btn" data-deck-mode="lyrics">Текст</button>
+      <div class="deck-mobile-header">
+        <button id="btn-mobile-deck-toggle" type="button" class="mobile-deck-toggle" aria-label="Развернуть или свернуть плеер" aria-expanded="false">▼</button>
+        <div class="deck-mode-switch" id="deck-mode-switch">
+          <button type="button" class="deck-mode-btn" data-deck-mode="cover">Обложка</button>
+          <button type="button" class="deck-mode-btn active" data-deck-mode="vinyl">Винил</button>
+          <button type="button" class="deck-mode-btn" data-deck-mode="equalizer">Спектр</button>
+          <button type="button" class="deck-mode-btn" data-deck-mode="lyrics">Текст</button>
+        </div>
+        <button id="btn-mobile-queue" type="button" class="glass-icon-btn" title="Очередь" aria-label="Открыть очередь воспроизведения">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M15 6H3v2h12V6zm0 4H3v2h12v-2zM3 16h8v-2H3v2zM17 6v8.18c-.31-.11-.65-.18-1-.18-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3V8h3V6h-5z"/></svg>
+        </button>
       </div>
       <div class="deck-stage">
+        <div id="deck-cover-stage" class="deck-cover-stage">
+          <div class="cover-art-frame">
+            <img id="cover-art-img" src="" alt="" width="290" height="290" class="hidden" />
+            <div id="cover-art-placeholder" class="cover-art-placeholder">♪</div>
+          </div>
+        </div>
         <div class="turntable-wrap" id="turntable-wrap">
           <div class="tonearm" id="tonearm">
             <div class="tonearm-base"></div>
@@ -211,29 +224,33 @@
       </div>
 
       <div class="deck-bottom-tools">
-        <div style="display:flex; gap:6px; align-items:center;">
-          <button id="btn-like" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Нравится" aria-label="Нравится" aria-pressed="false">
-            <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
-          </button>
-          <button id="btn-eq-toggle" class="tool-pill" title="Эквалайзер">
-            <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z"/></svg>
-            <span>EQ</span>
-          </button>
-          <button id="btn-lyrics" class="tool-pill hidden" title="Умный текст песни">
-            <span>Текст</span>
-          </button>
-          <button id="btn-deck-options" class="glass-icon-btn" style="width:30px;height:30px;" title="Возможности деки" aria-label="Возможности деки" aria-haspopup="true" aria-expanded="false">
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.49.49 0 00.12-.61l-1.92-3.32a.49.49 0 00-.59-.22l-2.39.96a7.03 7.03 0 00-1.62-.94l-.36-2.54a.48.48 0 00-.48-.41h-3.84a.48.48 0 00-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 00-.59.22L2.74 8.87a.48.48 0 00.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 00-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.57 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 00-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1115.6 12 3.6 3.6 0 0112 15.6z"/></svg>
-          </button>
-          <button id="btn-deck-cache" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Сохранить трек оффлайн (Opus)" aria-label="Сохранить трек оффлайн">
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
-          </button>
-          <button id="btn-deck-save-yt" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Сохранить в плейлист YouTube (онлайн)" aria-label="Сохранить в плейлист YouTube">
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
-          </button>
-          <button id="btn-deck-save-vk" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Добавить в Мою музыку VK" aria-label="Добавить в Мою музыку VK">
-            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
-          </button>
+        <div style="display:flex; gap:6px; align-items:center;" class="deck-tools-row-wrap">
+          <div class="deck-tools-primary" style="display:flex; gap:6px; align-items:center;">
+            <button id="btn-like" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Нравится" aria-label="Нравится" aria-pressed="false">
+              <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
+            </button>
+            <button id="btn-lyrics" class="tool-pill hidden" title="Умный текст песни">
+              <span>Текст</span>
+            </button>
+            <button id="btn-eq-toggle" class="tool-pill" title="Эквалайзер">
+              <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M7 18h2V6H7v12zm4 4h2V2h-2v20zm-8-8h2v-4H3v4zm12 4h2V6h-2v12zm4-8v4h2v-4h-2z"/></svg>
+              <span>EQ</span>
+            </button>
+            <button id="btn-deck-options" class="glass-icon-btn" style="width:30px;height:30px;" title="Возможности деки" aria-label="Возможности деки" aria-haspopup="true" aria-expanded="false">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 8c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z"/></svg>
+            </button>
+          </div>
+          <div class="deck-inline-extra" style="display:flex; gap:6px; align-items:center;">
+            <button id="btn-deck-cache" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Сохранить трек оффлайн (Opus)" aria-label="Сохранить трек оффлайн">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
+            </button>
+            <button id="btn-deck-save-yt" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Сохранить в плейлист YouTube (онлайн)" aria-label="Сохранить в плейлист YouTube">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
+            </button>
+            <button id="btn-deck-save-vk" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Добавить в Мою музыку VK" aria-label="Добавить в Мою музыку VK">
+              <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/></svg>
+            </button>
+          </div>
         </div>
         <div class="volume-wrap">
           <button id="btn-mute" class="glass-icon-btn" style="width:26px;height:26px;" title="Выкл/Вкл звук" aria-label="Выключить или включить звук" aria-pressed="false">
@@ -245,6 +262,9 @@
 
       <div id="deck-options-popover" class="deck-options-popover hidden">
         <div class="deck-opt-title">Возможности плеера</div>
+        <button id="mob-opt-save-yt" type="button" class="track-sheet-btn mobile-only-opt">Сохранить в плейлист YouTube</button>
+        <button id="mob-opt-save-vk" type="button" class="track-sheet-btn mobile-only-opt">Добавить в Мою музыку VK</button>
+        <button id="mob-opt-cache" type="button" class="track-sheet-btn mobile-only-opt">Сохранить оффлайн (Opus)</button>
         <label class="deck-opt-row">
           <span>Вращение винила</span>
           <input id="opt-spin-vinyl" type="checkbox" checked />
@@ -267,6 +287,7 @@
           </div>
         </div>
         <button id="opt-open-queue" type="button" class="secondary-btn" style="width:100%; margin-top:4px;">Открыть очередь воспроизведения</button>
+        <button id="mob-opt-close" type="button" class="secondary-btn mobile-only-opt" style="width:100%; margin-top:6px; justify-content:center;">Закрыть</button>
       </div>
     </aside>
   </div>
@@ -384,6 +405,9 @@
       </div>
     </div>
   </div>
+
+  <div id="mobile-sheet-backdrop" class="mobile-sheet-backdrop hidden"></div>
+  <div id="track-action-sheet" class="track-action-sheet hidden" role="dialog" aria-modal="true" aria-label="Действия с треком"></div>
 
   <div id="toast" class="toast hidden"></div>
 

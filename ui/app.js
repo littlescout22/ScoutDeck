@@ -12,6 +12,10 @@ const searchPills = document.getElementById('search-source-pills');
 const ambientCover = document.getElementById('ambient-cover');
 const vinylDisc = document.getElementById('vinyl-disc');
 const tonearm = document.getElementById('tonearm');
+const coverArtImg = document.getElementById('cover-art-img');
+const coverArtPlaceholder = document.getElementById('cover-art-placeholder');
+const mobileSheetBackdrop = document.getElementById('mobile-sheet-backdrop');
+const trackActionSheet = document.getElementById('track-action-sheet');
 const vinylCover = document.getElementById('vinyl-cover');
 const vinylPlaceholder = document.getElementById('vinyl-placeholder');
 const deckSource = document.getElementById('deck-source');
@@ -126,13 +130,15 @@ function esc(str) {
 let lastRenderedTrackId = null;
 
 function applyTheme(theme, accent, gameMode, bgEffect) {
-  const safeTheme = theme === 'liquid-glass' ? 'retro' : (theme || 'obsidian');
+  const safeTheme = isAndroidEnv ? 'obsidian' : (theme === 'liquid-glass' ? 'retro' : (theme || 'obsidian'));
   document.documentElement.setAttribute('data-theme', safeTheme);
   document.documentElement.setAttribute('data-game-mode', gameMode ? 'true' : 'false');
-  const safeBg = bgEffect || appConfig?.bg_effect || 'orbs';
+  const safeBg = isAndroidEnv ? 'clean' : (bgEffect || appConfig?.bg_effect || 'orbs');
   document.documentElement.setAttribute('data-bg', safeBg);
   if (accent) {
     document.documentElement.style.setProperty('--accent', accent);
+  } else if (isAndroidEnv) {
+    document.documentElement.style.setProperty('--accent', '#f5b942');
   } else {
     document.documentElement.style.removeProperty('--accent');
   }
@@ -181,8 +187,8 @@ function renderTrackList(tracks, listTitle = null, options = {}) {
         ? '<span class="eq-bars"><i></i><i></i><i></i></span>'
         : `${(idx + 1).toString().padStart(2, '0')}`;
       const badge = t.source === 'vk'
-        ? '<span class="source-badge vk">VK</span>'
-        : '<span class="source-badge yt">YT</span>';
+        ? '<span class="source-badge tactical vk">VK</span>'
+        : '<span class="source-badge tactical yt">YT</span>';
       const cover = t.cover_url
         ? `<img class="track-cover" src="${esc(t.cover_url)}" loading="lazy" alt="" />`
         : `<div class="track-cover" style="display:grid;place-items:center;color:#64748b">♪</div>`;
@@ -191,6 +197,9 @@ function renderTrackList(tracks, listTitle = null, options = {}) {
         : removeYtPlaylistId
           ? `<button class="glass-icon-btn track-remove-yt-btn" data-removeyt-idx="${idx}" data-ytpl-id="${esc(removeYtPlaylistId)}" title="Удалить из плейлиста YouTube" aria-label="Удалить из плейлиста YouTube">✕</button>`
           : `<button class="glass-icon-btn track-next-btn" data-next-idx="${idx}" title="Играть следующим" aria-label="Играть следующим">↳</button>`;
+      const mobileRightAction = (isQueueView || removeYtPlaylistId)
+        ? ''
+        : `<button class="mobile-track-more" type="button" data-more-idx="${idx}" aria-label="Действия с треком">⋮</button>`;
       return `
         <div class="track-row ${isActive ? 'active' : ''}" data-idx="${idx}" data-track-id="${esc(t.id)}">
           <div class="track-idx">${idxHtml}</div>
@@ -210,6 +219,7 @@ function renderTrackList(tracks, listTitle = null, options = {}) {
             <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z"/></svg>
           </button>
           <div class="track-dur">${fmtTime(t.duration)}</div>
+          ${mobileRightAction}
         </div>`;
     })
     .join('');
@@ -263,7 +273,8 @@ function bindTrackClicks(container, tracks, playlistObj = null) {
         e.target.closest('.track-remove-btn') ||
         e.target.closest('.track-remove-yt-btn') ||
         e.target.closest('.track-save-yt-btn') ||
-        e.target.closest('.track-cache-btn')
+        e.target.closest('.track-cache-btn') ||
+        e.target.closest('.mobile-track-more')
       ) return;
       spawnRipple(row, e);
       const idx = Number(row.dataset.idx);
@@ -393,6 +404,118 @@ function bindTrackClicks(container, tracks, playlistObj = null) {
       }
     });
   });
+
+  container.querySelectorAll('.mobile-track-more').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const track = tracks[Number(btn.dataset.moreIdx)];
+      if (track) openTrackActionSheet(track);
+    });
+  });
+}
+
+function closeMobileSheets() {
+  trackActionSheet?.classList.add('hidden');
+  deckOptionsPopover?.classList.add('hidden');
+  btnDeckOptions?.setAttribute('aria-expanded', 'false');
+  mobileSheetBackdrop?.classList.add('hidden');
+}
+
+function openTrackActionSheet(track) {
+  if (!trackActionSheet || !track) return;
+  const isCached = cachedTrackIds.has(track.id);
+  const coverHtml = track.cover_url
+    ? `<img src="${esc(track.cover_url)}" alt="" />`
+    : `<div style="width:44px;height:44px;border-radius:8px;background:#1c2230;display:grid;place-items:center;color:#949bb2;">♪</div>`;
+  trackActionSheet.innerHTML = `
+    <div class="track-sheet-head">
+      ${coverHtml}
+      <div style="min-width:0;flex:1;">
+        <div style="font-size:15px;font-weight:700;color:#f4f6fb;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(track.title)}</div>
+        <div style="font-size:12.5px;color:#949bb2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(track.artist)}</div>
+      </div>
+      <span class="source-badge tactical ${track.source === 'vk' ? 'vk' : 'yt'}">${track.source === 'vk' ? 'VK' : 'YT'}</span>
+    </div>
+    <button type="button" class="track-sheet-btn" data-act="next">Играть следующим</button>
+    <button type="button" class="track-sheet-btn" data-act="enqueue">Добавить в конец очереди</button>
+    <button type="button" class="track-sheet-btn" data-act="cache">${isCached ? 'Удалить из оффлайн-кэша' : 'Сохранить оффлайн (Opus)'}</button>
+    <button type="button" class="track-sheet-btn" data-act="save-yt">Сохранить в плейлист YouTube</button>
+    <button type="button" class="track-sheet-btn" data-act="save-vk">Добавить в Мою музыку VK</button>
+    ${track.source === 'vk' ? `<button type="button" class="track-sheet-btn" data-act="like">${track.liked ? 'Убрать лайк в VK' : 'Нравится в VK'}</button>` : ''}
+    <button type="button" class="secondary-btn" data-act="close" style="width:100%;margin-top:6px;">Закрыть</button>
+  `;
+  trackActionSheet.querySelector('[data-act="close"]')?.addEventListener('click', closeMobileSheets);
+  trackActionSheet.querySelector('[data-act="next"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    try {
+      await invoke('enqueue_next', { track });
+      showToast(`Будет играть следующим: ${track.title}`);
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
+  trackActionSheet.querySelector('[data-act="enqueue"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    try {
+      await invoke('enqueue_track', { track });
+      showToast(`Добавлено в очередь: ${track.title}`);
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
+  trackActionSheet.querySelector('[data-act="cache"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    await toggleTrackOfflineCache(track, null);
+  });
+  trackActionSheet.querySelector('[data-act="save-yt"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    try {
+      const res = await invoke('save_track_to_yt_playlist', { track });
+      showToast(`Сохранено в «${res.playlist_title}»: ${res.matched_title}`);
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
+  trackActionSheet.querySelector('[data-act="save-vk"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    try {
+      const addedTitle = await invoke('save_track_to_vk', { track });
+      showToast(`Добавлено в Мою музыку VK: ${addedTitle}`);
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
+  trackActionSheet.querySelector('[data-act="like"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    try {
+      const liked = await invoke('toggle_like', { track });
+      track.liked = liked;
+      showToast(liked ? 'Добавлено в понравившиеся VK' : 'Удалено из понравившихся VK');
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
+  trackActionSheet.classList.remove('hidden');
+  mobileSheetBackdrop?.classList.remove('hidden');
+}
+
+function mobileMusicSubtabsHtml(activeTab) {
+  return `
+    <div class="mobile-music-subtabs" role="tablist" aria-label="Разделы музыки">
+      <button type="button" class="seg-btn ${activeTab === 'library' ? 'active' : ''}" data-subtab="library">Треки</button>
+      <button type="button" class="seg-btn ${activeTab === 'playlists' ? 'active' : ''}" data-subtab="playlists">Плейлисты</button>
+      <button type="button" class="seg-btn ${activeTab === 'offline' ? 'active' : ''}" data-subtab="offline">Оффлайн</button>
+    </div>
+  `;
+}
+
+function bindMobileSubtabs() {
+  contentEl.querySelectorAll('.mobile-music-subtabs [data-subtab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.subtab;
+      if (target) switchView(target);
+    });
+  });
 }
 
 function sampleShuffled(arr, count) {
@@ -480,12 +603,13 @@ function fmtTotalDuration(tracks) {
 }
 
 function renderPlaylistView(tracks, title, options = {}) {
-  const { playlist = null, onBack = null, onRefresh = null, showFilter = true, allowCacheAll = true, subtitle = null } = options;
+  const { playlist = null, onBack = null, onRefresh = null, showFilter = true, allowCacheAll = true, subtitle = null, prefixHtml = '' } = options;
   const pageSize = 250;
   let visibleLimit = pageSize;
   let filtered = tracks || [];
 
   contentEl.innerHTML = `
+    ${prefixHtml}
     <div class="home-section-head" style="margin-bottom:14px;">
       <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
         ${onBack ? `<button id="pv-back-btn" class="pill-action-btn">← Назад</button>` : ''}
@@ -510,6 +634,7 @@ function renderPlaylistView(tracks, title, options = {}) {
     <div id="pv-more-container" style="display:flex; justify-content:center; gap:8px; margin-top:14px;"></div>
   `;
 
+  if (prefixHtml) bindMobileSubtabs();
   const listContainer = document.getElementById('pv-list-container');
   const moreContainer = document.getElementById('pv-more-container');
   const statsEl = document.getElementById('pv-stats');
@@ -639,7 +764,7 @@ async function renderHome(force = false) {
   let html = `
     <div class="home-section-head" style="margin-bottom:14px;">
       <div>
-        <h2 style="margin:0;">${greeting}, нетраннер</h2>
+        <h2 style="margin:0;">${isAndroidEnv ? greeting : `${greeting}, нетраннер`}</h2>
         <p class="section-sub">Собрали всё в одной деке: миксы, чарты, недавние и оффлайн-кэш</p>
       </div>
       <div class="home-section-actions">
@@ -1026,22 +1151,25 @@ async function renderLibrary(force = false) {
 
   if (tracks.length === 0) {
     contentEl.innerHTML = `
+      ${mobileMusicSubtabsHtml('library')}
       <div class="card">
         <h3>Моя музыка</h3>
         <p class="section-sub" style="margin:8px 0 14px;">
           ${homeCache.vk_error ? esc(homeCache.vk_error) : 'Войдите в VK Музыку или YouTube Music, чтобы увидеть свою коллекцию.'}
         </p>
-        <div style="display:flex; gap:10px;">
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
           ${!homeCache.vk_logged_in ? '<button id="lib-vk-login" class="primary-btn">Войти в VK</button>' : ''}
-          ${!homeCache.yt_logged_in ? '<button id="lib-yt-login" class="primary-btn" style="background:#ff3b5c;">Войти в YouTube</button>' : ''}
+          ${!homeCache.yt_logged_in ? '<button id="lib-yt-login" class="primary-btn" style="background:#ff3b5c; color:#fff;">Войти в YouTube</button>' : ''}
         </div>
       </div>`;
+    bindMobileSubtabs();
     document.getElementById('lib-vk-login')?.addEventListener('click', openVkModal);
     document.getElementById('lib-yt-login')?.addEventListener('click', openYtModal);
     return;
   }
 
   renderPlaylistView(tracks, 'Моя музыка', {
+    prefixHtml: mobileMusicSubtabsHtml('library'),
     onRefresh: () => renderLibrary(true)
   });
 }
@@ -1115,7 +1243,8 @@ async function renderPlaylists() {
       ? `<div class="section-header" style="margin-top:20px;"><h3>Подборки YouTube Music</h3></div><div class="playlist-grid">${renderPlGrid(ytSelFiltered.slice(0, 12))}</div>`
       : '';
 
-    contentEl.innerHTML = `<div class="section-header"><h2>Плейлисты</h2></div>${savedBannerHtml}${importBarHtml}${myCards}${vkSelHtml}${ytSelHtml}`;
+    contentEl.innerHTML = `${mobileMusicSubtabsHtml('playlists')}<div class="section-header"><h2>Плейлисты</h2></div>${savedBannerHtml}${importBarHtml}${myCards}${vkSelHtml}${ytSelHtml}`;
+    bindMobileSubtabs();
 
     const openPlaylistObj = async (pl) => {
       const plRenderId = ++activeRenderSeq;
@@ -1252,17 +1381,19 @@ async function renderOffline() {
 
     if (!hasAnything) {
       contentEl.innerHTML = `
+        ${mobileMusicSubtabsHtml('offline')}
         <div class="card">
           <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:8px;">
             <h3 style="margin:0;">Оффлайн-библиотека</h3>
             <div style="display:flex; gap:8px;">
-              <button id="off-open-dir" class="pill-action-btn">📂 Открыть папку</button>
+              ${!isAndroidEnv ? '<button id="off-open-dir" class="pill-action-btn">📂 Открыть папку</button>' : ''}
               <button id="off-open-dl" class="pill-action-btn">⬇ Загрузки</button>
             </div>
           </div>
-          <p class="section-sub">Пока нет сохранённых треков и плейлистов. Нажмите ⬇ на любом треке или «Сохранить оффлайн» внутри плейлиста.</p>
-          ${offlineDir ? `<p class="section-sub" style="margin-top:6px;">Папка: <code>${esc(offlineDir)}</code></p>` : ''}
+          <p class="section-sub">Пока нет сохранённых треков и плейлистов. Нажмите кнопку сохранения на любом треке, чтобы слушать без интернета.</p>
+          ${!isAndroidEnv && offlineDir ? `<p class="section-sub" style="margin-top:6px;">Папка: <code>${esc(offlineDir)}</code></p>` : ''}
         </div>`;
+      bindMobileSubtabs();
       document.getElementById('off-open-dir')?.addEventListener('click', () => invoke('open_offline_folder').catch((e) => showToast(e)));
       document.getElementById('off-open-dl')?.addEventListener('click', () => openDownloadsModal());
       return;
@@ -1293,13 +1424,14 @@ async function renderOffline() {
       : '';
 
     contentEl.innerHTML = `
+      ${mobileMusicSubtabsHtml('offline')}
       <div class="home-section-head" style="margin-bottom:14px;">
         <div>
           <h2 style="margin:0;">Оффлайн-библиотека</h2>
-          <p class="section-sub">${tracks.length} треков · ${playlists.length} плейлистов · ${mb} МБ · <code>${esc(offlineDir)}</code></p>
+          <p class="section-sub">${tracks.length} треков · ${playlists.length} плейлистов · ${mb} МБ${!isAndroidEnv && offlineDir ? ` · <code>${esc(offlineDir)}</code>` : ''}</p>
         </div>
         <div class="home-section-actions">
-          <button id="off-open-dir" class="pill-action-btn">📂 Открыть папку</button>
+          ${!isAndroidEnv ? '<button id="off-open-dir" class="pill-action-btn">📂 Открыть папку</button>' : ''}
           <button id="off-open-dl" class="pill-action-btn">⬇ Загрузки</button>
           <button id="off-refresh" class="pill-action-btn">↻ Обновить</button>
         </div>
@@ -1307,6 +1439,7 @@ async function renderOffline() {
       ${playlistsHtml}
       <div id="off-tracks-section"></div>
     `;
+    bindMobileSubtabs();
 
     document.getElementById('off-open-dir')?.addEventListener('click', () => invoke('open_offline_folder').catch((e) => showToast(e)));
     document.getElementById('off-open-dl')?.addEventListener('click', () => openDownloadsModal());
@@ -1392,11 +1525,17 @@ function proxySegmentHtml(idPrefix, currentMode) {
 
 function ytProxySegmentHtml(idPrefix, currentMode) {
   const normalized = currentMode === 'warp' || currentMode === 'custom' ? currentMode : 'direct';
-  const opts = [
-    ['direct', 'Прямой'],
-    ['warp', 'Встроенный WARP (авто-резерв)'],
-    ['custom', 'Свой прокси / vless:// / порт VPN']
-  ];
+  const opts = isAndroidEnv
+    ? [
+        ['warp', 'Авто-обход (DoH + TLS)'],
+        ['direct', 'Системный VPN / Напрямую'],
+        ['custom', 'Свой прокси / порт']
+      ]
+    : [
+        ['direct', 'Прямой'],
+        ['warp', 'Встроенный WARP (авто-резерв)'],
+        ['custom', 'Свой прокси / vless:// / порт VPN']
+      ];
   return `
     <div class="seg-control" id="${idPrefix}-seg" style="flex-wrap:wrap;">
       ${opts
@@ -1416,28 +1555,23 @@ async function renderSettings() {
   const vkConnected = Boolean(appConfig.vk_cookie || appConfig.vk_token);
   const ytConnected = Boolean(appConfig.yt_cookie && appConfig.yt_sapisid);
   let selectedTheme = appConfig.theme === 'liquid-glass' ? 'retro' : (appConfig.theme || 'obsidian');
-  let selectedAccent = appConfig.accent_color || '#e5a95c';
-  let selectedDeckVisual = appConfig.deck_visual || 'vinyl';
+  let selectedAccent = appConfig.accent_color || (isAndroidEnv ? '#f5b942' : '#e5a95c');
+  let selectedDeckVisual = appConfig.deck_visual || (isAndroidEnv ? 'cover' : 'vinyl');
   let selectedBgEffect = appConfig.bg_effect || 'orbs';
   let ytMode = appConfig.proxies.yt.mode || 'direct';
   if (ytMode !== 'warp' && ytMode !== 'custom') ytMode = 'direct';
   let vkMode = appConfig.proxies.vk.mode || 'direct';
 
   const accents = [
+    ['#f5b942', 'Янтарное золото'],
     ['#FCEE0A', 'Самурай (Кислотно-жёлтый)'],
-    ['#e5a95c', 'Ламповый янтарь'],
     ['#00f0ff', 'Кибер-циан'],
     ['#ff3b5c', 'Нео-кримсон'],
     ['#34d399', 'Матрица'],
     ['#a78bfa', 'Синтвейв']
   ];
 
-  contentEl.innerHTML = `
-    <div class="settings-panel">
-      <div class="section-header"><h2>ScoutDeck // sys.cfg</h2></div>
-
-      <div class="card">
-        <h3>Оболочка и визуал деки</h3>
+  const desktopAppearanceHtml = isAndroidEnv ? '' : `
         <div class="proxy-row">
           <label>Раскладка и тема</label>
           <div class="seg-control" id="theme-seg" style="flex-wrap:wrap;">
@@ -1452,14 +1586,9 @@ async function renderSettings() {
               ? `<button type="button" class="seg-btn ${selectedTheme === 'tf2' ? 'active' : ''}" data-theme="tf2">🎩 Mann Co. (TF2 Секрет)</button>`
               : ''}
           </div>
-        </div>
-        <div class="proxy-row">
-          <label>Монитор деки</label>
-          <div class="seg-control" id="deck-visual-seg">
-            <button type="button" class="seg-btn ${selectedDeckVisual === 'vinyl' ? 'active' : ''}" data-vis="vinyl">Винил</button>
-            <button type="button" class="seg-btn ${selectedDeckVisual === 'equalizer' ? 'active' : ''}" data-vis="equalizer">Спектр-эквалайзер</button>
-          </div>
-        </div>
+        </div>`;
+
+  const desktopBgHtml = isAndroidEnv ? '' : `
         <div class="proxy-row">
           <label>Фон и эффекты</label>
           <div class="seg-control" id="bg-effect-seg" style="flex-wrap:wrap;">
@@ -1468,63 +1597,72 @@ async function renderSettings() {
             <button type="button" class="seg-btn ${selectedBgEffect === 'aurora' ? 'active' : ''}" data-bg="aurora">Аврора</button>
             <button type="button" class="seg-btn ${selectedBgEffect === 'clean' ? 'active' : ''}" data-bg="clean">Чистый тёмный</button>
           </div>
+        </div>`;
+
+  contentEl.innerHTML = `
+    <div class="settings-panel">
+      <div class="section-header"><h2>${isAndroidEnv ? 'Настройки' : 'ScoutDeck // sys.cfg'}</h2></div>
+
+      <div class="card">
+        <h3>${isAndroidEnv ? 'Внешний вид плеера' : 'Оболочка и визуал деки'}</h3>
+        ${desktopAppearanceHtml}
+        <div class="proxy-row">
+          <label>${isAndroidEnv ? 'Вид экрана плеера' : 'Монитор деки'}</label>
+          <div class="seg-control" id="deck-visual-seg">
+            <button type="button" class="seg-btn ${selectedDeckVisual === 'cover' ? 'active' : ''}" data-vis="cover">Обложка</button>
+            <button type="button" class="seg-btn ${selectedDeckVisual === 'vinyl' ? 'active' : ''}" data-vis="vinyl">Винил</button>
+            ${!isAndroidEnv ? `<button type="button" class="seg-btn ${selectedDeckVisual === 'equalizer' ? 'active' : ''}" data-vis="equalizer">Спектр-эквалайзер</button>` : ''}
+          </div>
         </div>
+        ${desktopBgHtml}
         <div class="proxy-row" style="margin-bottom:0;">
-          <label>Подсветка импланта</label>
-          <div id="accent-swatches" style="display:flex; gap:10px; align-items:center;">
+          <label>${isAndroidEnv ? 'Акцент цвета' : 'Подсветка импланта'}</label>
+          <div id="accent-swatches" style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
             ${accents.map(([col, name]) => `
-              <button type="button" class="accent-dot ${selectedAccent === col ? 'active' : ''}" data-col="${col}" title="${name}" style="width:24px;height:24px;border-radius:50%;border:2px solid ${selectedAccent === col ? '#fff' : 'transparent'};background:${col};cursor:pointer;"></button>
+              <button type="button" class="accent-dot ${selectedAccent.toLowerCase() === col.toLowerCase() ? 'active' : ''}" data-col="${col}" title="${name}" aria-label="${name}" style="width:32px;height:32px;border-radius:50%;border:2px solid ${selectedAccent.toLowerCase() === col.toLowerCase() ? '#fff' : 'transparent'};background:${col};cursor:pointer;"></button>
             `).join('')}
           </div>
         </div>
       </div>
 
       <div class="card">
-        <h3>Обновления (OTA)</h3>
-        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
-          <div>
-            <strong>ScoutDeck</strong>
-            <p class="section-sub" id="settings-ota-status">Проверка новых релизов с GitHub</p>
-          </div>
-          <button id="btn-check-ota" class="secondary-btn">Проверить обновления</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h3>Нейролинк (Аккаунты)</h3>
-        <div style="display:flex; flex-direction:column; gap:12px;">
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+        <h3>Аккаунты</h3>
+        <div style="display:flex; flex-direction:column; gap:14px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
             <div>
               <strong>VK Музыка</strong>
-              <p class="section-sub">${vkConnected ? 'Коннект стабильный: токен в памяти' : 'Оффлайн: подключитесь к узлу VK'}</p>
+              <p class="section-sub">${vkConnected ? 'Подключено' : 'Не выполнен вход'}</p>
             </div>
             <div style="display:flex; gap:8px;">
-              <button id="set-vk-login" class="primary-btn">${vkConnected ? 'Переподключить' : 'Врубить VK'}</button>
-              ${vkConnected ? '<button id="set-vk-logout" class="secondary-btn">Отключить</button>' : ''}
+              <button id="set-vk-login" class="primary-btn">${vkConnected ? 'Переподключить' : 'Войти в VK'}</button>
+              ${vkConnected ? '<button id="set-vk-logout" class="secondary-btn">Выйти</button>' : ''}
             </div>
           </div>
 
-          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px;">
+          <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
             <div>
               <strong>YouTube Music</strong>
-              <p class="section-sub">${ytConnected ? 'Куки на месте: канал открыт' : 'Нет авторизации: гостевой режим'}</p>
+              <p class="section-sub">${ytConnected ? 'Подключено' : 'Гостевой режим'}</p>
             </div>
             <div style="display:flex; gap:8px;">
-              <button id="set-yt-login" class="primary-btn" style="background:linear-gradient(135deg, #ff3b5c, #d92648);">${ytConnected ? 'Переподключить' : 'Врубить YT'}</button>
-              ${ytConnected ? '<button id="set-yt-logout" class="secondary-btn">Отключить</button>' : ''}
+              <button id="set-yt-login" class="primary-btn" style="background:linear-gradient(135deg, #ff3b5c, #d92648); color:#fff;">${ytConnected ? 'Переподключить' : 'Войти в YouTube'}</button>
+              ${ytConnected ? '<button id="set-yt-logout" class="secondary-btn">Выйти</button>' : ''}
             </div>
           </div>
         </div>
       </div>
 
       <div class="card">
-        <h3>Раздельный роутинг (VK напрямую / YouTube через WARP)</h3>
-        <p class="section-sub" style="margin-bottom:12px;">Трафик VK идёт строго напрямую. Для YouTube и <code>googlevideo.com</code> можно включить встроенный Cloudflare WARP (при сбое сам переключится на резервный канал) или указать свой прокси / <code>vless://</code>.</p>
+        <h3>${isAndroidEnv ? 'Сеть и обход YouTube' : 'Раздельный роутинг (VK напрямую / YouTube через WARP)'}</h3>
+        <p class="section-sub" style="margin-bottom:12px;">${isAndroidEnv
+          ? 'Если используете VPN на телефоне, выберите «Системный VPN / Напрямую». Без VPN включите «Авто-обход (DoH + TLS)».'
+          : 'Трафик VK идёт строго напрямую. Для YouTube и <code>googlevideo.com</code> можно включить встроенный Cloudflare WARP (при сбое сам переключится на резервный канал) или указать свой прокси / <code>vless://</code>.'}</p>
 
         <div class="proxy-row">
           <label>Режим подключения YouTube</label>
           ${ytProxySegmentHtml('cfg-yt', ytMode)}
-          <input id="cfg-yt-url" class="text-input" style="width:100%; box-sizing:border-box;" type="text" aria-label="Адрес прокси для YouTube" placeholder="socks5h://127.0.0.1:10808, 2080 или vless://..." value="${esc(appConfig.proxies.yt.url)}" ${ytMode !== 'custom' ? 'disabled' : ''} />
+          <input id="cfg-yt-url" class="text-input" style="width:100%; box-sizing:border-box;" type="text" aria-label="Адрес прокси для YouTube" placeholder="socks5h://127.0.0.1:10808 или 2080" value="${esc(appConfig.proxies.yt.url)}" ${ytMode !== 'custom' ? 'disabled' : ''} />
+          ${!isAndroidEnv ? `
           <div style="width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; margin-top:4px; flex-wrap:wrap;">
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
               <span style="font-size:12.5px; color:var(--text-dim);">Статус WARP:</span>
@@ -1538,23 +1676,25 @@ async function renderSettings() {
           <details style="width:100%; margin-top:4px;">
             <summary style="cursor:pointer; font-size:12px; color:var(--text-dim); user-select:none;">Технические логи (usque)</summary>
             <pre id="warp-logs-box" style="width:100%; box-sizing:border-box; margin:6px 0 0; max-height:130px; overflow:auto; padding:8px; border-radius:8px; background:rgba(0,0,0,0.35); border:1px solid rgba(255,255,255,0.08); font-size:11px; line-height:1.4; color:var(--text-dim); white-space:pre-wrap; word-break:break-word;">Логи usque пусты</pre>
-          </details>
+          </details>` : ''}
         </div>
 
         <div class="proxy-row" style="margin-bottom:12px;">
-          <label>VK Музыка (строго напрямую по умолчанию)</label>
+          <label>VK Музыка (напрямую по умолчанию)</label>
           ${proxySegmentHtml('cfg-vk', vkMode)}
           <input id="cfg-vk-url" class="text-input" style="width:100%; box-sizing:border-box;" type="text" placeholder="socks5://127.0.0.1:1080" value="${esc(appConfig.proxies.vk.url)}" ${vkMode !== 'custom' ? 'disabled' : ''} />
         </div>
 
-        <div style="display:flex; justify-content:flex-end;">
-          <button id="cfg-save" class="primary-btn">Записать конфиг</button>
+        <div style="display:flex; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+          <button id="btn-clear-cache" type="button" class="secondary-btn">Сбросить кэш потоков</button>
+          <button id="cfg-save" class="primary-btn">Сохранить сеть</button>
         </div>
       </div>
 
       <div class="card">
-        <h3>Железо, звук и бинды</h3>
-        <div style="display:flex; flex-direction:column; gap:10px;">
+        <h3>${isAndroidEnv ? 'Воспроизведение' : 'Железо, звук и бинды'}</h3>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          ${!isAndroidEnv ? `
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-game-mode" type="checkbox" ${appConfig.game_mode ? 'checked' : ''} />
             <span>Режим «FPS-буст»: отключает CSS-анимации, чтобы не нагружать GPU в играх</span>
@@ -1562,19 +1702,20 @@ async function renderSettings() {
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-hotkeys" type="checkbox" ${appConfig.global_hotkeys ? 'checked' : ''} />
             <span>Глобальные хоткеи KDE (<code>Ctrl+Alt+Space</code> пауза, <code>Ctrl+Alt+←/→</code> треки)</span>
-          </label>
+          </label>` : ''}
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-norm" type="checkbox" ${appConfig.normalize_audio ? 'checked' : ''} />
-            <span>Нормализация громкости, чтобы случайный трек не был слишком громким</span>
+            <span>Нормализация громкости</span>
           </label>
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-auto-wave" type="checkbox" ${appConfig.auto_wave !== false ? 'checked' : ''} />
-            <span>Бесконечная авто-волна (подбирать похожие треки при конце очереди)</span>
+            <span>Бесконечная авто-волна (подбирать похожие треки)</span>
           </label>
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-spin" type="checkbox" ${appConfig.spin_vinyl !== false ? 'checked' : ''} />
-            <span>Крутить винил (авто-стоп анимации при сворачивании окна)</span>
+            <span>Вращение винила в режиме пластинки</span>
           </label>
+          ${!isAndroidEnv ? `
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-tray" type="checkbox" ${appConfig.minimize_to_tray ? 'checked' : ''} />
             <span>Прятать в системный трей при закрытии вместо kill -9</span>
@@ -1582,23 +1723,20 @@ async function renderSettings() {
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-autostart" type="checkbox" ${appConfig.autostart ? 'checked' : ''} />
             <span>Автозапуск при старте системы (Windows / Linux)</span>
-          </label>
-          <div style="padding-top:4px;">
-            <button id="btn-clear-cache" type="button" class="secondary-btn">Сбросить кэш ссылок YouTube</button>
-          </div>
+          </label>` : ''}
         </div>
       </div>
 
       <div class="card">
-        <h3>Локальный дамп (Opus-кэш)</h3>
-        <p class="section-sub" style="margin-bottom:10px;">Сжатие в Opus (~96 кбит/с, ~0.7 МБ/мин) экономит место и работает оффлайн. Отдельные треки всегда можно скачать кнопкой ↓ в списке.</p>
+        <h3>Оффлайн-кэш (Opus)</h3>
+        <p class="section-sub" style="margin-bottom:10px;">Сжатие в Opus (~96 кбит/с) экономит память телефона и работает без интернета.</p>
         <div style="display:flex; flex-direction:column; gap:10px;">
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-cache-tracks" type="checkbox" ${appConfig.cache_tracks !== false ? 'checked' : ''} />
-            <span>Автоматически дампить всё, что играет (выключи, если кэшируешь вручную)</span>
+            <span>Автоматически сохранять прослушанные треки</span>
           </label>
           <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-            <span style="font-size:13px; color:var(--text-dim);">Квота на диске:</span>
+            <span style="font-size:13px; color:var(--text-dim);">Лимит памяти:</span>
             <div id="cfg-cache-seg" class="seg-group">
               ${[
                 [512, '512 МБ'],
@@ -1609,17 +1747,30 @@ async function renderSettings() {
               ].map(([mb, lbl]) => `<button type="button" class="seg-btn ${(appConfig.cache_max_mb ?? 1024) === mb ? 'active' : ''}" data-mb="${mb}">${lbl}</button>`).join('')}
             </div>
           </div>
+          ${!isAndroidEnv ? `
           <div style="display:flex; gap:8px; align-items:center;">
             <input id="cfg-offline-dir" class="text-input" type="text" style="flex:1;" placeholder="По умолчанию (~/.cache/unimusic/tracks)" value="${esc(appConfig.offline_dir || '')}" />
             <button id="btn-cfg-open-offline" type="button" class="secondary-btn">📂 Открыть папку</button>
-          </div>
+          </div>` : ''}
           <div style="display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap;">
-            <span id="audio-cache-stats" class="section-sub">Кэш: сканирую диск...</span>
+            <span id="audio-cache-stats" class="section-sub">Кэш: сканирую...</span>
             <button id="btn-clear-audio-cache" type="button" class="secondary-btn">Очистить аудиокэш</button>
           </div>
         </div>
       </div>
 
+      <div class="card">
+        <h3>Обновления (OTA)</h3>
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap;">
+          <div>
+            <strong>ScoutDeck</strong>
+            <p class="section-sub" id="settings-ota-status">Проверка новых релизов с GitHub</p>
+          </div>
+          <button id="btn-check-ota" class="secondary-btn">Проверить обновления</button>
+        </div>
+      </div>
+
+      ${!isAndroidEnv ? `
       <div class="card">
         <h3>Горячие клавиши</h3>
         <p class="section-sub">Быстрое управление плеером с клавиатуры.</p>
@@ -1632,7 +1783,7 @@ async function renderSettings() {
           <div class="shortcut-item"><span>Выкл. / Вкл. звук</span><kbd class="shortcut-kbd">M</kbd></div>
           <div class="shortcut-item"><span>Закрыть окно</span><kbd class="shortcut-kbd">Esc</kbd></div>
         </div>
-      </div>
+      </div>` : ''}
     </div>
   `;
 
@@ -1651,7 +1802,7 @@ async function renderSettings() {
   refreshAudioCacheStats();
 
   const persistSettingsNow = async () => {
-    const gm = document.getElementById('cfg-game-mode')?.checked ?? false;
+    const gm = document.getElementById('cfg-game-mode')?.checked ?? appConfig.game_mode ?? false;
     const updated = {
       ...appConfig,
       theme: selectedTheme,
@@ -1659,19 +1810,19 @@ async function renderSettings() {
       deck_visual: selectedDeckVisual,
       bg_effect: selectedBgEffect,
       game_mode: gm,
-      global_hotkeys: document.getElementById('cfg-hotkeys')?.checked ?? false,
+      global_hotkeys: document.getElementById('cfg-hotkeys')?.checked ?? appConfig.global_hotkeys ?? false,
       spin_vinyl: document.getElementById('cfg-spin')?.checked ?? true,
       normalize_audio: document.getElementById('cfg-norm')?.checked ?? false,
       auto_wave: document.getElementById('cfg-auto-wave')?.checked ?? true,
       cache_tracks: document.getElementById('cfg-cache-tracks')?.checked ?? true,
       cache_max_mb: cacheMaxMb,
-      offline_dir: document.getElementById('cfg-offline-dir')?.value.trim() || null,
+      offline_dir: document.getElementById('cfg-offline-dir') ? (document.getElementById('cfg-offline-dir').value.trim() || null) : (appConfig.offline_dir || null),
       proxies: {
         yt: { mode: ytMode, url: ytUrlInput.value.trim() },
         vk: { mode: vkMode, url: vkUrlInput.value.trim() }
       },
-      minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? false,
-      autostart: document.getElementById('cfg-autostart')?.checked ?? false
+      minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? appConfig.minimize_to_tray ?? false,
+      autostart: document.getElementById('cfg-autostart')?.checked ?? appConfig.autostart ?? false
     };
     applyTheme(selectedTheme, selectedAccent, gm, selectedBgEffect);
     await invoke('save_app_config', { newCfg: updated });
@@ -1863,17 +2014,17 @@ async function renderSettings() {
       theme: selectedTheme,
       accent_color: selectedAccent,
       deck_visual: selectedDeckVisual,
-      spin_vinyl: document.getElementById('cfg-spin').checked,
-      normalize_audio: document.getElementById('cfg-norm').checked,
+      spin_vinyl: document.getElementById('cfg-spin')?.checked ?? true,
+      normalize_audio: document.getElementById('cfg-norm')?.checked ?? false,
       auto_wave: document.getElementById('cfg-auto-wave')?.checked ?? true,
       cache_tracks: document.getElementById('cfg-cache-tracks')?.checked ?? true,
       cache_max_mb: cacheMaxMb,
-      offline_dir: document.getElementById('cfg-offline-dir')?.value.trim() || null,
+      offline_dir: document.getElementById('cfg-offline-dir') ? (document.getElementById('cfg-offline-dir').value.trim() || null) : (appConfig.offline_dir || null),
       proxies: {
         yt: { mode: ytMode, url: ytUrlInput.value.trim() },
         vk: { mode: vkMode, url: vkUrlInput.value.trim() }
       },
-      minimize_to_tray: document.getElementById('cfg-tray').checked
+      minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? appConfig.minimize_to_tray ?? false
     };
     try {
       const warpSt = await invoke('save_app_config', { newCfg: updated });
@@ -1936,9 +2087,13 @@ function renderEqualizer() {
 }
 
 function switchView(view) {
+  toggleMobileDeck(false);
+  closeMobileSheets();
   currentView = view;
+  const isCompactNav = isAndroidEnv || window.innerWidth <= 768;
   document.querySelectorAll('.nav-tab').forEach((b) => {
-    const isActive = b.dataset.view === view;
+    const targetTab = (isCompactNav && (view === 'playlists' || view === 'offline')) ? 'library' : view;
+    const isActive = b.dataset.view === targetTab;
     b.classList.toggle('active', isActive);
     b.setAttribute('aria-selected', String(isActive));
   });
@@ -1992,9 +2147,14 @@ function applySnapshot(snap) {
   tonearm.classList.toggle('engaged', snap.is_playing && !snap.is_buffering);
   btnPlay.classList.toggle('buffering', Boolean(snap.is_buffering));
 
-  const useEqVis = (appConfig?.deck_visual || 'vinyl') === 'equalizer';
+  let deckVisual = appConfig?.deck_visual || (isAndroidEnv ? 'cover' : 'vinyl');
+  if (isAndroidEnv && deckVisual === 'equalizer') deckVisual = 'cover';
+  const useCover = deckVisual === 'cover';
+  const useEqVis = deckVisual === 'equalizer';
+  vinylDeck?.classList.toggle('visual-cover', useCover);
   vinylDeck?.classList.toggle('visual-equalizer', useEqVis);
   deckVisualizer?.classList.toggle('playing', Boolean(snap.is_playing && !snap.is_buffering));
+  syncDeckModeButtons();
 
   if (!isSeeking) {
     const dur = snap.duration || track?.duration || 0;
@@ -2053,6 +2213,11 @@ function applySnapshot(snap) {
       vinylCover.src = track.cover_url;
       vinylCover.classList.remove('hidden');
       vinylPlaceholder.classList.add('hidden');
+      if (coverArtImg) {
+        coverArtImg.src = track.cover_url;
+        coverArtImg.classList.remove('hidden');
+      }
+      coverArtPlaceholder?.classList.add('hidden');
       if (visCover) {
         visCover.src = track.cover_url;
         visCover.classList.remove('hidden');
@@ -2063,16 +2228,18 @@ function applySnapshot(snap) {
     } else {
       vinylCover.classList.add('hidden');
       vinylPlaceholder.classList.remove('hidden');
+      coverArtImg?.classList.add('hidden');
+      coverArtPlaceholder?.classList.remove('hidden');
       visCover?.classList.add('hidden');
       visPlaceholder?.classList.remove('hidden');
       ambientCover.classList.remove('visible');
     }
   }
   if (track) {
-    deckSource.className = 'source-badge ' + track.source;
+    deckSource.className = 'source-badge tactical ' + track.source;
     deckSource.textContent = snap.is_buffering
       ? 'Буферизация...'
-      : (track.source === 'vk' ? 'VK Музыка' : 'YouTube Music');
+      : (track.source === 'vk' ? 'VK' : 'YT');
     deckSource.classList.remove('hidden');
     btnLike.classList.toggle('liked', track.liked);
     btnLike.setAttribute('aria-pressed', String(Boolean(track.liked)));
@@ -2342,6 +2509,7 @@ const toggleMobileDeck = (forceState) => {
   const expanded = typeof forceState === 'boolean'
     ? vinylDeck.classList.toggle('mobile-expanded', forceState)
     : vinylDeck.classList.toggle('mobile-expanded');
+  document.body.classList.toggle('mobile-sheet-open', expanded);
   if (mobileDeckToggleBtn) {
     mobileDeckToggleBtn.textContent = expanded ? '▼' : '▲';
     mobileDeckToggleBtn.setAttribute('aria-expanded', String(expanded));
@@ -2350,6 +2518,10 @@ const toggleMobileDeck = (forceState) => {
 mobileDeckToggleBtn?.addEventListener('click', (e) => {
   e.stopPropagation();
   toggleMobileDeck();
+});
+document.getElementById('btn-mobile-queue')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  switchView('queue');
 });
 vinylDeck?.addEventListener('click', (e) => {
   if (window.innerWidth <= 768 && !vinylDeck.classList.contains('mobile-expanded')) {
@@ -2444,7 +2616,8 @@ btnLyricsAutoScroll?.addEventListener('click', () => {
 
 function syncDeckModeButtons() {
   const isLyrics = vinylDeck?.classList.contains('lyrics-mode');
-  const visual = appConfig?.deck_visual || 'vinyl';
+  let visual = appConfig?.deck_visual || (isAndroidEnv ? 'cover' : 'vinyl');
+  if (isAndroidEnv && visual === 'equalizer') visual = 'cover';
   const activeMode = isLyrics ? 'lyrics' : visual;
   document.querySelectorAll('.deck-mode-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.deckMode === activeMode);
@@ -2604,6 +2777,7 @@ document.querySelectorAll('.deck-mode-btn').forEach((btn) => {
     setLyricsMode(false);
     if (!appConfig) appConfig = await invoke('get_config');
     appConfig.deck_visual = mode;
+    vinylDeck?.classList.toggle('visual-cover', mode === 'cover');
     vinylDeck?.classList.toggle('visual-equalizer', mode === 'equalizer');
     syncDeckModeButtons();
     await invoke('save_app_config', { newCfg: appConfig }).catch(() => {});
@@ -2631,7 +2805,51 @@ btnDeckOptions?.addEventListener('click', async (e) => {
   syncDeckOptionsUI();
   const isOpen = deckOptionsPopover ? !deckOptionsPopover.classList.toggle('hidden') : false;
   btnDeckOptions.setAttribute('aria-expanded', String(isOpen));
+  if (isAndroidEnv || window.innerWidth <= 768) {
+    mobileSheetBackdrop?.classList.toggle('hidden', !isOpen);
+  }
 });
+
+mobileSheetBackdrop?.addEventListener('click', closeMobileSheets);
+document.getElementById('mob-opt-close')?.addEventListener('click', closeMobileSheets);
+document.getElementById('mob-opt-save-yt')?.addEventListener('click', () => {
+  closeMobileSheets();
+  document.getElementById('btn-deck-save-yt')?.click();
+});
+document.getElementById('mob-opt-save-vk')?.addEventListener('click', () => {
+  closeMobileSheets();
+  document.getElementById('btn-deck-save-vk')?.click();
+});
+document.getElementById('mob-opt-cache')?.addEventListener('click', () => {
+  closeMobileSheets();
+  btnDeckCache?.click();
+});
+
+window.__scoutdeckHandleBack = function () {
+  if (trackActionSheet && !trackActionSheet.classList.contains('hidden')) {
+    closeMobileSheets();
+    return true;
+  }
+  if (deckOptionsPopover && !deckOptionsPopover.classList.contains('hidden')) {
+    closeMobileSheets();
+    return true;
+  }
+  for (const m of [eqModal, vkModal, ytModal, downloadsModal]) {
+    if (m && !m.classList.contains('hidden')) {
+      m.classList.add('hidden');
+      return true;
+    }
+  }
+  if (vinylDeck && vinylDeck.classList.contains('mobile-expanded')) {
+    toggleMobileDeck(false);
+    return true;
+  }
+  if (currentView !== 'home') {
+    switchView('home');
+    return true;
+  }
+  return false;
+};
 
 document.addEventListener('click', (e) => {
   if (
@@ -2640,8 +2858,7 @@ document.addEventListener('click', (e) => {
     !deckOptionsPopover.contains(e.target) &&
     e.target !== btnDeckOptions
   ) {
-    deckOptionsPopover.classList.add('hidden');
-    btnDeckOptions?.setAttribute('aria-expanded', 'false');
+    closeMobileSheets();
   }
 });
 
@@ -2896,6 +3113,10 @@ document.addEventListener('keydown', (e) => {
 });
 
 listen('player-state', (e) => applySnapshot(e.payload));
+listen('player-error', (e) => {
+  const msg = e.payload?.message || e.payload || 'Не удалось воспроизвести трек';
+  showToast('Ошибка потока: ' + msg);
+});
 listen('track-cached', (e) => {
   const { id, cached } = e.payload || {};
   if (!id) return;
