@@ -183,17 +183,38 @@
     --specular: rgba(255, 255, 255, 0.14) !important;
     --text: #f4f6fb !important;
     --text-dim: #949bb2 !important;
-    --accent: #f5b942 !important;
-    --accent-soft: rgba(245, 185, 66, 0.16) !important;
-    --accent-glow: rgba(245, 185, 66, 0.34) !important;
     --ctrl-radius: 10px !important;
     --pill-radius: 10px !important;
     --seg-radius: 10px !important;
     --panel-radius: 16px !important;
   }
 
+  html.is-android[data-theme="cyber-deck"] {
+    --bg-base: #070a12 !important;
+    --panel-bg: #0f1524 !important;
+    --card-bg: #111829 !important;
+    --card-hover: #182238 !important;
+    --border: rgba(112, 248, 255, 0.14) !important;
+  }
+
+  html.is-android[data-theme="retro"] {
+    --bg-base: #080e0a !important;
+    --panel-bg: #101b14 !important;
+    --card-bg: #122017 !important;
+    --card-hover: #182b1f !important;
+    --border: rgba(56, 229, 140, 0.14) !important;
+  }
+
+  html.is-android[data-theme="minimal-zen"] {
+    --bg-base: #09090b !important;
+    --panel-bg: #131317 !important;
+    --card-bg: #16161b !important;
+    --card-hover: #1f1f26 !important;
+    --border: rgba(255, 255, 255, 0.09) !important;
+  }
+
   html.is-android[data-theme] body {
-    background: #0b0d12 !important;
+    background: var(--bg-base) !important;
     font-family: -apple-system, BlinkMacSystemFont, 'Roboto', 'Inter', 'Segoe UI', sans-serif !important;
     overflow: hidden;
   }
@@ -458,7 +479,7 @@
   }
 
   html.is-android[data-theme] .primary-btn {
-    background: #f5b942 !important;
+    background: var(--accent, #f5b942) !important;
     color: #0b0d12 !important;
     font-weight: 700 !important;
     border: none !important;
@@ -469,18 +490,18 @@
 
   html.is-android[data-theme] .secondary-btn,
   html.is-android[data-theme] .pill-action-btn {
-    background: #141822 !important;
-    color: #f4f6fb !important;
-    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    background: var(--panel-bg, #141822) !important;
+    color: var(--text, #f4f6fb) !important;
+    border: 1px solid var(--border, rgba(255, 255, 255, 0.1)) !important;
     border-radius: 12px !important;
     clip-path: none !important;
   }
 
   html.is-android[data-theme] .seg-btn.active,
   html.is-android[data-theme] .deck-mode-btn.active {
-    background: rgba(245, 185, 66, 0.16) !important;
-    color: #f5b942 !important;
-    border-color: rgba(245, 185, 66, 0.3) !important;
+    background: var(--accent-soft, rgba(245, 185, 66, 0.16)) !important;
+    color: var(--accent, #f5b942) !important;
+    border-color: var(--accent-glow, rgba(245, 185, 66, 0.3)) !important;
   }
 
   html.is-android .mobile-music-subtabs {

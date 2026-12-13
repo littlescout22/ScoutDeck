@@ -1073,7 +1073,7 @@ async fn resolve_via_innertube(
         proxy_candidates.push((proxy, proxy.mode == crate::models::ProxyMode::Direct));
     }
 
-    for (cand_proxy, is_direct) in proxy_candidates {
+    'proxy_loop: for (cand_proxy, is_direct) in proxy_candidates {
         for prof in INNERTUBE_CLIENTS.iter().skip(start_idx) {
             let Ok(client) = build_client(cand_proxy, prof.ua) else {
                 continue;
@@ -1101,7 +1101,7 @@ async fn resolve_via_innertube(
             });
             for endpoint in endpoints {
                 let Ok(Ok(res)) = tokio::time::timeout(
-                    std::time::Duration::from_secs(7),
+                    std::time::Duration::from_secs(if cfg!(target_os = "android") { 4 } else { 7 }),
                     client.post(endpoint).json(&body).send(),
                 )
                 .await
@@ -1119,7 +1119,11 @@ async fn resolve_via_innertube(
                     return Some((url, prof.ua.to_string(), is_direct));
                 }
                 if let Some(st) = val.get("playabilityStatus") {
+                    let status_str = st.get("status").and_then(|s| s.as_str()).unwrap_or("");
                     eprintln!("[ytmusic] {} no audio url: {}", prof.name, st);
+                    if status_str == "LOGIN_REQUIRED" {
+                        continue 'proxy_loop;
+                    }
                 }
             }
         }

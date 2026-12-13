@@ -129,18 +129,31 @@ function esc(str) {
 
 let lastRenderedTrackId = null;
 
+function hexToRgba(hex, alpha) {
+  const clean = String(hex || '').replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map((c) => c + c).join('') : clean;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return `rgba(245, 185, 66, ${alpha})`;
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
 function applyTheme(theme, accent, gameMode, bgEffect) {
-  const safeTheme = isAndroidEnv ? 'obsidian' : (theme === 'liquid-glass' ? 'retro' : (theme || 'obsidian'));
+  const normalizedTheme = theme === 'liquid-glass' ? 'retro' : (theme || 'obsidian');
+  const allowedAndroidThemes = new Set(['obsidian', 'cyber-deck', 'retro', 'minimal-zen']);
+  const safeTheme = isAndroidEnv
+    ? (allowedAndroidThemes.has(normalizedTheme) ? normalizedTheme : 'obsidian')
+    : normalizedTheme;
   document.documentElement.setAttribute('data-theme', safeTheme);
   document.documentElement.setAttribute('data-game-mode', gameMode ? 'true' : 'false');
   const safeBg = isAndroidEnv ? 'clean' : (bgEffect || appConfig?.bg_effect || 'orbs');
   document.documentElement.setAttribute('data-bg', safeBg);
-  const staleDesktopCrimson = new Set(['#ff2e4c', '#f43f5e', '#ff3b5c', '#e11d48']);
   if (isAndroidEnv) {
-    const mobileAccent = (!accent || staleDesktopCrimson.has(String(accent).toLowerCase())) ? '#f5b942' : accent;
+    const mobileAccent = accent || '#f5b942';
     document.documentElement.style.setProperty('--accent', mobileAccent);
-    document.documentElement.style.setProperty('--accent-soft', 'rgba(245, 185, 66, 0.16)');
-    document.documentElement.style.setProperty('--accent-glow', 'rgba(245, 185, 66, 0.34)');
+    document.documentElement.style.setProperty('--accent-soft', hexToRgba(mobileAccent, 0.16));
+    document.documentElement.style.setProperty('--accent-glow', hexToRgba(mobileAccent, 0.34));
   } else if (accent) {
     document.documentElement.style.setProperty('--accent', accent);
   } else {
@@ -1597,7 +1610,18 @@ async function renderSettings() {
     ['#a78bfa', 'Синтвейв']
   ];
 
-  const desktopAppearanceHtml = isAndroidEnv ? '' : `
+  const desktopAppearanceHtml = isAndroidEnv
+    ? `
+        <div class="proxy-row">
+          <label>Тема оформления</label>
+          <div class="seg-control" id="theme-seg" style="flex-wrap:wrap;">
+            <button type="button" class="seg-btn ${selectedTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian">Obsidian Velvet</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'cyber-deck' ? 'active' : ''}" data-theme="cyber-deck">Cyber Deck</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'retro' ? 'active' : ''}" data-theme="retro">Retro CRT</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'minimal-zen' ? 'active' : ''}" data-theme="minimal-zen">Minimal Zen</button>
+          </div>
+        </div>`
+    : `
         <div class="proxy-row">
           <label>Раскладка и тема</label>
           <div class="seg-control" id="theme-seg" style="flex-wrap:wrap;">
@@ -3342,8 +3366,82 @@ document.getElementById('btn-ota-install')?.addEventListener('click', () => {
   runAutoInstallUpdate(btn, 'Обновить');
 });
 
+function initMobileGestures() {
+  if (!isAndroidEnv || !vinylDeck) return;
+  let startX = 0;
+  let startY = 0;
+  let dx = 0;
+  let dy = 0;
+  let tracking = false;
+  let axis = null;
+  const stageEl = vinylDeck.querySelector('.deck-stage');
+
+  vinylDeck.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1) return;
+    if (e.target.closest('input, button, .lyrics-body')) return;
+    startX = e.touches[0].clientX;
+    startY = e.touches[0].clientY;
+    dx = 0;
+    dy = 0;
+    axis = null;
+    tracking = true;
+    vinylDeck.style.transition = 'none';
+    if (stageEl) stageEl.style.transition = 'none';
+  }, { passive: true });
+
+  vinylDeck.addEventListener('touchmove', (e) => {
+    if (!tracking || e.touches.length !== 1) return;
+    dx = e.touches[0].clientX - startX;
+    dy = e.touches[0].clientY - startY;
+    if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+      axis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
+    }
+    const expanded = vinylDeck.classList.contains('mobile-expanded');
+    if (axis === 'y') {
+      if (expanded && dy > 0) {
+        const damped = Math.min(dy * 0.85, 320);
+        vinylDeck.style.transform = `translateY(${damped}px)`;
+      } else if (!expanded && dy < 0) {
+        const damped = Math.max(dy * 0.45, -72);
+        vinylDeck.style.transform = `translateY(${damped}px)`;
+      }
+    } else if (axis === 'x' && expanded && stageEl) {
+      const clamped = Math.max(-120, Math.min(120, dx * 0.75));
+      stageEl.style.transform = `translateX(${clamped}px)`;
+      stageEl.style.opacity = String(Math.max(0.45, 1 - Math.abs(clamped) / 180));
+    }
+  }, { passive: true });
+
+  const finishGesture = () => {
+    if (!tracking) return;
+    tracking = false;
+    const expanded = vinylDeck.classList.contains('mobile-expanded');
+    vinylDeck.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+    vinylDeck.style.transform = '';
+    if (stageEl) {
+      stageEl.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease';
+      stageEl.style.transform = '';
+      stageEl.style.opacity = '';
+    }
+    if (axis === 'y') {
+      if (!expanded && dy < -48) {
+        toggleMobileDeck(true);
+      } else if (expanded && dy > 88) {
+        toggleMobileDeck(false);
+      }
+    } else if (axis === 'x' && expanded) {
+      if (dx < -68) btnNext?.click();
+      else if (dx > 68) btnPrev?.click();
+    }
+  };
+
+  vinylDeck.addEventListener('touchend', finishGesture, { passive: true });
+  vinylDeck.addEventListener('touchcancel', finishGesture, { passive: true });
+}
+
 // Init
 (async () => {
+  initMobileGestures();
   appConfig = await invoke('get_config');
   applyTheme(appConfig.theme, appConfig.accent_color, appConfig.game_mode, appConfig.bg_effect);
   const snap = await invoke('get_snapshot');

@@ -2238,15 +2238,15 @@ async fn resolve_yt_stream_smart(
 ) -> anyhow::Result<(String, String, Option<String>)> {
     #[cfg(target_os = "android")]
     {
+        let _ = app;
         if let Some((u, ua, px)) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
             return Ok((u, ua, px));
         }
-        match resolve_yt_via_android_webview(app, video_id).await {
-            Ok((u, ua)) => return Ok((u, ua, None)),
-            Err(e) => eprintln!("[ytmusic] Android WebView fallback err: {e}"),
-        }
-        let (u, ua) = crate::yt_fallback::resolve_stream_fallback(video_id, yt_proxy).await?;
-        return Ok((u, ua, mpv_proxy_arg(yt_proxy)));
+        return Ok((
+            format!("webview-yt://{video_id}"),
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36".to_string(),
+            None,
+        ));
     }
     #[cfg(not(target_os = "android"))]
     {

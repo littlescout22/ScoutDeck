@@ -184,7 +184,6 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun startYtWebViewPlayer(videoId: String) {
-        stopYtWebViewPlayer()
         val gen = ++ytPlayerGen
         ytPlayerPausedDesired = false
         AudioBridge.externalWebViewMode = true
@@ -198,35 +197,41 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
         val ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         AudioBridge.mainHandler.post {
             if (ytPlayerGen != gen) return@post
-            val wv = WebView(activity).apply {
-                alpha = 0f
-                layoutParams = ViewGroup.LayoutParams(1, 1)
+            val existing = ytPlayerWebView
+            val wv = if (existing != null) {
+                existing.stopLoading()
+                existing
+            } else {
+                WebView(activity).apply {
+                    alpha = 0f
+                    layoutParams = ViewGroup.LayoutParams(1, 1)
+                    val cm = CookieManager.getInstance()
+                    cm.setAcceptCookie(true)
+                    cm.setAcceptThirdPartyCookies(this, true)
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        databaseEnabled = true
+                        mediaPlaybackRequiresUserGesture = false
+                        userAgentString = ua
+                    }
+                    val root = activity.window?.decorView as? ViewGroup
+                    root?.addView(this)
+                }
             }
             ytPlayerWebView = wv
-            val cm = CookieManager.getInstance()
-            cm.setAcceptCookie(true)
-            cm.setAcceptThirdPartyCookies(wv, true)
-            wv.settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                databaseEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                userAgentString = ua
-            }
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (ytPlayerGen != gen) return
-                    val js = "(function(){try{var p=function(){var v=document.querySelector('video,audio');if(v){v.muted=false;v.volume=${AudioBridge.currentVolume.coerceIn(0f, 1f)};if(v.paused)v.play().catch(function(){});}var b=document.querySelector('#play-pause-button,.ytmusic-player-bar tp-yt-paper-icon-button,button.ytp-large-play-button');if(b&&(!v||v.paused))b.click();};p();setTimeout(p,700);setTimeout(p,1600);}catch(e){}})();"
+                    val js = "(function(){try{var p=function(){var v=document.querySelector('video,audio');if(v){v.muted=false;v.volume=${AudioBridge.currentVolume.coerceIn(0f, 1f)};if(v.paused)v.play().catch(function(){});}var b=document.querySelector('#play-pause-button,.ytmusic-player-bar tp-yt-paper-icon-button,button.ytp-large-play-button');if(b&&(!v||v.paused))b.click();};p();setTimeout(p,400);setTimeout(p,1100);}catch(e){}})();"
                     view?.evaluateJavascript(js, null)
                 }
             }
-            val root = activity.window?.decorView as? ViewGroup
-            root?.addView(wv)
             wv.loadUrl("https://music.youtube.com/watch?v=$videoId")
             if (!ytPollScheduled) {
                 ytPollScheduled = true
-                AudioBridge.mainHandler.postDelayed(ytPollRunnable, 500L)
+                AudioBridge.mainHandler.postDelayed(ytPollRunnable, 350L)
             }
         }
     }
