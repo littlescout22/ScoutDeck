@@ -782,20 +782,27 @@ async function renderHome(force = false) {
   const isMobileLayout = isAndroidEnv;
   let html = '';
   if (isMobileLayout) {
+    const mixCards = [
+      { kind: 'wave', title: lastPlaylist ? lastPlaylist.title : 'Общая волна', sub: 'VK + YT', cover: recentList[0]?.cover_url || mySample[0]?.cover_url || '' },
+      { kind: 'offline', title: 'Оффлайн-кэш', sub: `${offlineTracks.length} треков`, cover: offlineTracks[0]?.cover_url || '' },
+      ...ytJams.slice(0, 8).map((pl, idx) => ({ kind: 'jam', idx, title: pl.title, sub: 'YouTube Mix', cover: pl.cover_url || '' }))
+    ];
+    const homeTracks = mySample.length > 0 ? mySample : (recentList.length > 0 ? recentList : vkRecsSlice);
     html = `
       <div class="home-section-head" style="margin-bottom:10px;">
-        <div>
-          <h2 style="margin:0; font-size:22px;">${greeting}</h2>
-        </div>
-        <div class="home-section-actions">
-          <button id="home-refresh-btn" class="pill-action-btn" aria-label="Обновить обзор">↻</button>
-        </div>
+        <h2 style="margin:0; font-size:19px; font-weight:700;">Микс VK + YT</h2>
+        <button id="home-refresh-btn" class="pill-action-btn" aria-label="Обновить обзор" style="min-height:34px; padding:4px 10px;">↻</button>
       </div>
-
-      <div class="mobile-quick-actions">
-        <button id="w-play-mix" class="primary-btn" style="flex:1;">▶ Общая волна</button>
-        <button id="w-open-offline" class="secondary-btn">Оффлайн (${offlineTracks.length})</button>
-        ${lastPlaylist ? '<button id="w-open-last-pl" class="secondary-btn" title="Последний плейлист">Плейлист</button>' : ''}
+      <div class="mobile-mix-row">
+        ${mixCards.map((c) => `
+          <button type="button" class="mobile-mix-card" ${c.kind === 'wave' ? 'id="w-play-mix"' : c.kind === 'offline' ? 'id="w-open-offline"' : `data-mobile-jam="${c.idx}"`}>
+            ${c.cover ? `<img class="mobile-mix-cover" src="${esc(c.cover)}" alt="" loading="lazy" />` : `<div class="mobile-mix-cover mobile-mix-placeholder">♪</div>`}
+            <div class="mobile-mix-title">${esc(c.title)}</div>
+          </button>
+        `).join('')}
+      </div>
+      <div class="mobile-home-tracks">
+        ${renderTrackList(homeTracks.slice(0, 20), '')}
       </div>
     `;
   } else {
@@ -887,7 +894,7 @@ async function renderHome(force = false) {
     html += `<div class="card" style="margin-bottom:14px;"><h3>VK Музыка</h3><p class="section-sub">${esc(homeCache.vk_error)}</p></div>`;
   }
 
-  if ((searchFilter === 'all' || searchFilter === 'yt') && ytJams.length > 0) {
+  if (!isMobileLayout && (searchFilter === 'all' || searchFilter === 'yt') && ytJams.length > 0) {
     html += `
       <section class="home-section" id="sec-yt-jams">
         <div class="home-section-head">
@@ -903,7 +910,7 @@ async function renderHome(force = false) {
       </section>`;
   }
 
-  if (mySample.length > 0) {
+  if (!isMobileLayout && mySample.length > 0) {
     html += `
       <section class="home-section" id="sec-my-mix">
         <div class="home-section-head">
@@ -922,7 +929,7 @@ async function renderHome(force = false) {
       </section>`;
   }
 
-  if ((searchFilter === 'all' || searchFilter === 'vk') && vkRecsSlice.length > 0) {
+  if (!isMobileLayout && (searchFilter === 'all' || searchFilter === 'vk') && vkRecsSlice.length > 0) {
     html += `
       <section class="home-section" id="sec-vk-recs">
         <div class="home-section-head">
@@ -939,7 +946,7 @@ async function renderHome(force = false) {
       </section>`;
   }
 
-  if ((searchFilter === 'all' || searchFilter === 'yt') && ytCharts.length > 0) {
+  if (!isMobileLayout && (searchFilter === 'all' || searchFilter === 'yt') && ytCharts.length > 0) {
     const visibleCharts = ytCharts.slice(0, 15);
     html += `
       <section class="home-section" id="sec-yt-charts">
@@ -1052,9 +1059,16 @@ async function renderHome(force = false) {
     });
   });
 
-  contentEl.querySelectorAll('.jam-card').forEach((card) => {
+  const mobileHomeTracksEl = contentEl.querySelector('.mobile-home-tracks');
+  if (mobileHomeTracksEl) {
+    const homeTracks = (mySample.length > 0 ? mySample : (recentList.length > 0 ? recentList : vkRecsSlice)).slice(0, 20);
+    bindTrackClicks(mobileHomeTracksEl, homeTracks);
+  }
+
+  contentEl.querySelectorAll('.mobile-mix-card[data-mobile-jam], .jam-card').forEach((card) => {
     card.addEventListener('click', async () => {
-      const pl = ytJams[Number(card.dataset.jamIdx)];
+      const idx = card.dataset.mobileJam ?? card.dataset.jamIdx;
+      const pl = ytJams[Number(idx)];
       if (!pl) return;
       contentEl.innerHTML = `<div class="section-header"><h2>${esc(pl.title)}</h2></div><p class="section-sub">Загрузка треков...</p>`;
       try {
