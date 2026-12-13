@@ -43,6 +43,7 @@ object AudioBridge {
     @Volatile var isEnded: Boolean = false
     @Volatile var pendingAction: String? = null
     @Volatile var lastError: String? = null
+    @Volatile var externalWebViewMode: Boolean = false
 
     @Volatile var currentTitle: String = "ScoutDeck"
     @Volatile var currentArtist: String = ""
@@ -71,15 +72,17 @@ class AudioService : MediaSessionService() {
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            player?.let { p ->
-                AudioBridge.positionSec = (p.currentPosition.coerceAtLeast(0L)) / 1000.0
-                val dur = p.duration
-                if (dur != C.TIME_UNSET && dur > 0) {
-                    AudioBridge.durationSec = dur / 1000.0
+            if (!AudioBridge.externalWebViewMode) {
+                player?.let { p ->
+                    AudioBridge.positionSec = (p.currentPosition.coerceAtLeast(0L)) / 1000.0
+                    val dur = p.duration
+                    if (dur != C.TIME_UNSET && dur > 0) {
+                        AudioBridge.durationSec = dur / 1000.0
+                    }
+                    AudioBridge.isPaused = !p.playWhenReady || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE
+                    AudioBridge.isBuffering = p.playbackState == Player.STATE_BUFFERING
+                    AudioBridge.isEnded = p.playbackState == Player.STATE_ENDED
                 }
-                AudioBridge.isPaused = !p.playWhenReady || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE
-                AudioBridge.isBuffering = p.playbackState == Player.STATE_BUFFERING
-                AudioBridge.isEnded = p.playbackState == Player.STATE_ENDED
             }
             pollHandler.postDelayed(this, 300L)
         }
@@ -215,6 +218,7 @@ class AudioService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     fun loadTrack(url: String, proxyUrl: String?, userAgent: String?) {
         val exo = player ?: return
+        AudioBridge.externalWebViewMode = false
         AudioBridge.lastError = null
         AudioBridge.isEnded = false
         AudioBridge.positionSec = 0.0
