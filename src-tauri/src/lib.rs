@@ -2184,9 +2184,113 @@ async fn set_autostart(enable: bool, state: State<'_, Arc<AppState>>) -> Result<
 }
 
 #[cfg(target_os = "android")]
+async fn run_android_auth_flow(
+    mode: &'static str,
+    app: AppHandle,
+    state: Arc<AppState>,
+) -> Result<(), String> {
+    let ah = app
+        .try_state::<AndroidPlayerHandle>()
+        .ok_or_else(|| "Android-плагин не инициализирован".to_string())?;
+    let handle = ah.0.clone();
+
+    let proxy_port = if mode == "yt" {
+        crate::yt_fallback::ensure_tls_fragmenter()
+            .await
+            .unwrap_or(0)
+    } else {
+        0
+    };
+
+    handle
+        .run_mobile_plugin::<serde_json::Value>(
+            "startAuthWebView",
+            serde_json::json!({ "mode": mode, "proxyPort": proxy_port }),
+        )
+        .map_err(|e| format!("Не удалось открыть окно авторизации: {e}"))?;
+
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..450 {
+            tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            let poll_res = handle.run_mobile_plugin::<serde_json::Value>(
+                "pollAuthResult",
+                serde_json::json!({}),
+            );
+            let Ok(val) = poll_res else {
+                continue;
+            };
+            if val
+                .get("inProgress")
+                .and_then(|b| b.as_bool())
+                .unwrap_or(true)
+            {
+                continue;
+            }
+
+            if mode == "vk" {
+                if let Some(cookie_str) = val
+                    .get("cookie")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    let proxy = state.config.read().await.proxies.vk.clone();
+                    match vkmusic::fetch_web_token(cookie_str, &proxy).await {
+                        Ok((tok, uid)) => {
+                            let mut cfg = state.config.write().await;
+                            cfg.vk_cookie = Some(cookie_str.to_string());
+                            cfg.vk_token = Some(tok);
+                            if uid.is_some() {
+                                cfg.vk_user_id = uid;
+                            }
+                            let _ = save_config(&cfg);
+                            drop(cfg);
+                            let _ = state.app_handle.emit("vk-auth-changed", true);
+                        }
+                        Err(e) => {
+                            eprintln!("[android-vk-auth] fetch_web_token error: {e:#}");
+                            let _ = state.app_handle.emit("vk-auth-changed", false);
+                        }
+                    }
+                } else if let Some(tok) = val
+                    .get("token")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
+                    let mut cfg = state.config.write().await;
+                    cfg.vk_token = Some(tok.to_string());
+                    let _ = save_config(&cfg);
+                    drop(cfg);
+                    let _ = state.app_handle.emit("vk-auth-changed", true);
+                }
+            } else if mode == "yt" {
+                let cookie = val
+                    .get("cookie")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                let sapisid = val
+                    .get("sapisid")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                if let (Some(c), Some(s)) = (cookie, sapisid) {
+                    let mut cfg = state.config.write().await;
+                    cfg.yt_cookie = Some(c.to_string());
+                    cfg.yt_sapisid = Some(s.to_string());
+                    let _ = save_config(&cfg);
+                    drop(cfg);
+                    let _ = state.app_handle.emit("yt-auth-changed", true);
+                }
+            }
+            break;
+        }
+    });
+
+    Ok(())
+}
+
+#[cfg(target_os = "android")]
 #[tauri::command]
-async fn open_vk_login(_app: AppHandle, _state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    Err("На Android войдите по логину/паролю или вставьте токен VK прямо в окне авторизации".to_string())
+async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    run_android_auth_flow("vk", app, state.inner().clone()).await
 }
 
 #[cfg(not(target_os = "android"))]
@@ -2371,8 +2475,8 @@ async fn logout_vk(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 
 #[cfg(target_os = "android")]
 #[tauri::command]
-async fn open_yt_login(_app: AppHandle, _state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    Err("На Android YouTube Music работает в гостевом режиме (без отдельного окна входа Google)".to_string())
+async fn open_yt_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    run_android_auth_flow("yt", app, state.inner().clone()).await
 }
 
 #[cfg(not(target_os = "android"))]
@@ -2439,6 +2543,48 @@ async fn open_yt_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         }
     });
 
+    Ok(())
+}
+
+#[tauri::command]
+async fn yt_login_cookie(
+    cookie: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    let clean = cookie.trim().to_string();
+    if clean.is_empty() {
+        return Err("Вставьте строку Cookie от music.youtube.com".into());
+    }
+
+    let extract_cookie_val = |name: &str| -> Option<String> {
+        clean.split(';').find_map(|part| {
+            let trimmed = part.trim();
+            let (k, v) = trimmed.split_once('=')?;
+            if k.trim() == name && !v.trim().is_empty() {
+                Some(v.trim().to_string())
+            } else {
+                None
+            }
+        })
+    };
+
+    let sapisid = extract_cookie_val("SAPISID")
+        .or_else(|| extract_cookie_val("__Secure-3PAPISID"))
+        .or_else(|| extract_cookie_val("__Secure-1PAPISID"))
+        .ok_or_else(|| "В Cookie не найден SAPISID / __Secure-3PAPISID".to_string())?;
+
+    let proxy = state.config.read().await.proxies.yt.clone();
+    ytmusic::get_library_playlists(&clean, &sapisid, &proxy)
+        .await
+        .map_err(|e| format!("Не удалось войти с этими Cookie: {e}"))?;
+
+    {
+        let mut cfg = state.config.write().await;
+        cfg.yt_cookie = Some(clean);
+        cfg.yt_sapisid = Some(sapisid);
+        save_config(&cfg).map_err(|e| e.to_string())?;
+    }
+    let _ = state.app_handle.emit("yt-auth-changed", true);
     Ok(())
 }
 
@@ -2961,6 +3107,7 @@ pub fn run() {
             vk_login_token,
             logout_vk,
             open_yt_login,
+            yt_login_cookie,
             logout_yt,
             check_for_update,
             install_update,

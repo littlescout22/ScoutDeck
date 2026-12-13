@@ -135,14 +135,9 @@ async fn handle_connect_tunnel(mut client: TcpStream) -> anyhow::Result<()> {
         format!("{target}:443")
     };
 
-    let mut remote = match tokio::time::timeout(
-        Duration::from_secs(8),
-        TcpStream::connect(&target_addr),
-    )
-    .await
-    {
-        Ok(Ok(s)) => s,
-        _ => {
+    let mut remote = match connect_with_doh_fallback(&target_addr).await {
+        Ok(s) => s,
+        Err(_) => {
             let _ = client
                 .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
                 .await;
@@ -169,21 +164,30 @@ async fn handle_connect_tunnel(mut client: TcpStream) -> anyhow::Result<()> {
         buf
     };
 
-    // Fragment TLS ClientHello (0x16 = Handshake) into tiny TCP segments to bypass DPI/SNI inspection
+    // Fragment TLS ClientHello (0x16 = Handshake) into small TCP segments across the whole packet
+    // (Chrome 131+ shuffles extensions and uses large PQ key shares, so SNI can sit well past byte 200).
     if first_pkt.first() == Some(&0x16) && first_pkt.len() > 9 {
-        let split_end = first_pkt.len().min(200);
+        let split_head = first_pkt.len().min(64);
         remote.write_all(&first_pkt[..1]).await?;
         remote.flush().await?;
-        tokio::time::sleep(Duration::from_micros(250)).await;
+        tokio::time::sleep(Duration::from_micros(200)).await;
 
-        for chunk in first_pkt[1..split_end].chunks(3) {
+        for chunk in first_pkt[1..split_head].chunks(4) {
             remote.write_all(chunk).await?;
             remote.flush().await?;
-            tokio::time::sleep(Duration::from_micros(200)).await;
+            tokio::time::sleep(Duration::from_micros(150)).await;
         }
-        if split_end < first_pkt.len() {
-            remote.write_all(&first_pkt[split_end..]).await?;
-            remote.flush().await?;
+        if split_head < first_pkt.len() {
+            let split_tail = first_pkt.len().min(2048);
+            for chunk in first_pkt[split_head..split_tail].chunks(24) {
+                remote.write_all(chunk).await?;
+                remote.flush().await?;
+                tokio::time::sleep(Duration::from_micros(100)).await;
+            }
+            if split_tail < first_pkt.len() {
+                remote.write_all(&first_pkt[split_tail..]).await?;
+                remote.flush().await?;
+            }
         }
     } else {
         remote.write_all(&first_pkt).await?;
@@ -193,6 +197,105 @@ async fn handle_connect_tunnel(mut client: TcpStream) -> anyhow::Result<()> {
 
     let _ = tokio::io::copy_bidirectional(&mut client, &mut remote).await;
     Ok(())
+}
+
+static DOH_CACHE: OnceLock<RwLock<std::collections::HashMap<String, Vec<std::net::IpAddr>>>> =
+    OnceLock::new();
+
+fn doh_cache() -> &'static RwLock<std::collections::HashMap<String, Vec<std::net::IpAddr>>> {
+    DOH_CACHE.get_or_init(|| RwLock::new(std::collections::HashMap::new()))
+}
+
+async fn resolve_via_doh(host: &str) -> Vec<std::net::IpAddr> {
+    if let Some(cached) = doh_cache().read().await.get(host).cloned() {
+        if !cached.is_empty() {
+            return cached;
+        }
+    }
+
+    let Ok(client) = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(4))
+        .build()
+    else {
+        return Vec::new();
+    };
+
+    let urls = [
+        format!("https://1.1.1.1/dns-query?name={host}&type=A"),
+        format!("https://8.8.8.8/resolve?name={host}&type=A"),
+    ];
+
+    let mut ips = Vec::new();
+    for url in urls {
+        let Ok(resp) = client
+            .get(&url)
+            .header("Accept", "application/dns-json")
+            .send()
+            .await
+        else {
+            continue;
+        };
+        let Ok(json) = resp.json::<Value>().await else {
+            continue;
+        };
+        if let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) {
+            for ans in answers {
+                if ans.get("type").and_then(|v| v.as_u64()) != Some(1) {
+                    continue;
+                }
+                if let Some(data) = ans.get("data").and_then(|v| v.as_str()) {
+                    if let Ok(ip) = data.parse::<std::net::IpAddr>() {
+                        if !ip.is_unspecified() && !ip.is_loopback() && !ips.contains(&ip) {
+                            ips.push(ip);
+                        }
+                    }
+                }
+            }
+        }
+        if !ips.is_empty() {
+            break;
+        }
+    }
+
+    if !ips.is_empty() {
+        doh_cache().write().await.insert(host.to_string(), ips.clone());
+    }
+    ips
+}
+
+async fn connect_with_doh_fallback(target_addr: &str) -> anyhow::Result<TcpStream> {
+    let (host, port) = match target_addr.rsplit_once(':') {
+        Some((h, p)) => (h.trim_matches(|c| c == '[' || c == ']'), p.parse::<u16>().unwrap_or(443)),
+        None => (target_addr, 443),
+    };
+
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return Ok(tokio::time::timeout(Duration::from_secs(8), TcpStream::connect((ip, port))).await??);
+    }
+
+    // If cached DoH IPs exist for this domain, prefer them right away
+    let cached = doh_cache().read().await.get(host).cloned().unwrap_or_default();
+    for ip in cached {
+        if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(4), TcpStream::connect((ip, port))).await {
+            return Ok(stream);
+        }
+    }
+
+    // Try system DNS first
+    if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target_addr)).await {
+        return Ok(stream);
+    }
+
+    // Fallback to DoH (1.1.1.1 / 8.8.8.8) when ISP/system DNS fails or returns NXDOMAIN
+    let ips = resolve_via_doh(host).await;
+    for ip in ips {
+        if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((ip, port))).await {
+            return Ok(stream);
+        }
+    }
+
+    anyhow::bail!("Failed to connect to {target_addr} via system DNS and DoH")
 }
 
 /// Probes public Piped & Invidious instances in parallel and caches the reachable ones.
