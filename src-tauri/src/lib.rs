@@ -2194,7 +2194,9 @@ async fn run_android_auth_flow(
         .ok_or_else(|| "Android-плагин не инициализирован".to_string())?;
     let handle = ah.0.clone();
 
-    let proxy_port = if mode == "yt" {
+    let proxy_port = if mode == "yt"
+        && state.config.read().await.proxies.yt.mode == crate::models::ProxyMode::Warp
+    {
         crate::yt_fallback::ensure_tls_fragmenter()
             .await
             .unwrap_or(0)
@@ -2872,6 +2874,11 @@ pub fn run() {
                             let _ = advance_or_auto_wave(&st_ev, false).await;
                         }
                         PlayerEvent::Error(err_msg) => {
+                            if crate::player::should_ignore_player_error(
+                                st_ev.resolving_generation.load(Ordering::SeqCst),
+                            ) {
+                                continue;
+                            }
                             let gen_now = st_ev.play_generation.load(Ordering::SeqCst);
                             let cur_track = st_ev.snapshot.read().await.current_track.clone();
                             if let Some(track) = cur_track {

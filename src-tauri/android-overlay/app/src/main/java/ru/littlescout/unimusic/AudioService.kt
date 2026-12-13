@@ -77,7 +77,7 @@ class AudioService : MediaSessionService() {
                 if (dur != C.TIME_UNSET && dur > 0) {
                     AudioBridge.durationSec = dur / 1000.0
                 }
-                AudioBridge.isPaused = !p.playWhenReady || p.playbackState == Player.STATE_ENDED
+                AudioBridge.isPaused = !p.playWhenReady || p.playbackState == Player.STATE_ENDED || p.playbackState == Player.STATE_IDLE
                 AudioBridge.isBuffering = p.playbackState == Player.STATE_BUFFERING
                 AudioBridge.isEnded = p.playbackState == Player.STATE_ENDED
             }
@@ -120,6 +120,7 @@ class AudioService : MediaSessionService() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                exo.playWhenReady = false
                 val msg = error.message ?: "Stream playback error"
                 AudioBridge.lastError = "${error.errorCodeName}: $msg"
                 AudioBridge.isBuffering = false

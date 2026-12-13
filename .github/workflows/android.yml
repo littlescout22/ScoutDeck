@@ -22,13 +22,11 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
       - name: Install Android NDK & Platform 34
         run: |
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+          SDK_MANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | head -n 1)
+          yes | "$SDK_MANAGER" --licenses >/dev/null || true
+          "$SDK_MANAGER" "platform-tools" "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
           echo "NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.2.12479018" >> $GITHUB_ENV
 
@@ -51,6 +49,10 @@ jobs:
         working-directory: src-tauri
         run: |
           cargo tauri android init --ci
+          if [ -f icons/icon-android.png ]; then
+            cargo tauri icon icons/icon-android.png
+          fi
+          find gen/android/app/src/main/res -name "ic_launcher_background.xml" -exec sh -c 'echo "<resources><color name=\"ic_launcher_background\">#0B0D14</color></resources>" > "$1"' _ {} \;
           cp -r android-overlay/. gen/android/
           python3 -c '
           p = "gen/android/app/build.gradle.kts"
@@ -60,10 +62,62 @@ jobs:
               implementation("androidx.media3:media3-session:1.4.1")
               implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
               implementation("com.squareup.okhttp3:okhttp:4.12.0")
+              implementation("androidx.webkit:webkit:1.12.1")
           """
           if "media3-exoplayer" not in txt:
               txt = txt.replace("dependencies {", "dependencies {\n" + deps, 1)
               open(p, "w").write(txt)
+
+          mp = "gen/android/app/src/main/AndroidManifest.xml"
+          mtxt = open(mp).read()
+          perms = """    <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />"""
+          if "FOREGROUND_SERVICE_MEDIA_PLAYBACK" not in mtxt:
+              mtxt = mtxt.replace("<application", perms + "\n    <application", 1)
+          if "usesCleartextTraffic" not in mtxt:
+              mtxt = mtxt.replace("<application", "<application\n        android:usesCleartextTraffic=\"true\"", 1)
+          svc = """        <service
+                  android:name=".AudioService"
+                  android:exported="true"
+                  android:foregroundServiceType="mediaPlayback">
+                  <intent-filter>
+                      <action android:name="androidx.media3.session.MediaSessionService" />
+                  </intent-filter>
+              </service>"""
+          if ".AudioService" not in mtxt:
+              mtxt = mtxt.replace("</application>", svc + "\n    </application>", 1)
+          open(mp, "w").write(mtxt)
+
+          ma = "gen/android/app/src/main/java/ru/littlescout/unimusic/MainActivity.kt"
+          matxt = open(ma).read()
+          if "OnBackPressedCallback" not in matxt:
+              matxt = matxt.replace(
+                  "class MainActivity : TauriActivity()",
+                  "import android.webkit.WebView\nimport androidx.activity.OnBackPressedCallback\n\nclass MainActivity : TauriActivity()",
+                  1,
+              )
+              back_hook = """
+            override fun onWebViewCreate(webView: WebView) {
+              super.onWebViewCreate(webView)
+              onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                  webView.evaluateJavascript("(function(){ return window.__scoutdeckHandleBack ? window.__scoutdeckHandleBack() : false; })()") { res ->
+                    if (res != "true") {
+                      moveTaskToBack(true)
+                    }
+                  }
+                }
+              })
+            }
+          }"""
+              matxt = matxt.rstrip()
+              if matxt.endswith("}"):
+                  matxt = matxt[:-1] + back_hook
+              open(ma, "w").write(matxt)
           '
 
       - name: Build Android APK (aarch64)

@@ -901,9 +901,10 @@
     min-height: 44px;
   }
 
-  html[data-theme] .widgets-grid {
+  html[data-theme] .widgets-grid,
+  html[data-theme] .rec-grid {
     grid-template-columns: 1fr !important;
-    gap: 10px !important;
+    gap: 8px !important;
   }
 
   html[data-theme] .card {

@@ -494,6 +494,10 @@ pub fn pick_prev_index(snapshot: &PlayerSnapshot) -> Option<usize> {
     }
 }
 
+pub(crate) fn should_ignore_player_error(resolving_generation: u64) -> bool {
+    resolving_generation != 0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,5 +523,11 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(no_err.error, None);
+    }
+
+    #[test]
+    fn resolving_generation_blocks_stale_error_events() {
+        assert!(should_ignore_player_error(42));
+        assert!(!should_ignore_player_error(0));
     }
 }
