@@ -328,25 +328,35 @@
     align-items: center !important;
     justify-content: center !important;
     gap: 3px !important;
-    min-height: 48px !important;
+    min-height: 50px !important;
     min-width: 44px !important;
     padding: 4px 2px !important;
-    border-radius: 10px !important;
+    border-radius: 14px !important;
     background: transparent !important;
     border: none !important;
     clip-path: none !important;
-    color: #949bb2 !important;
+    color: var(--text-dim, #8e95a8) !important;
     box-shadow: none !important;
   }
 
-  html.is-android[data-theme] body:not(.mini-mode) .nav-tab.active {
-    background: rgba(255, 255, 255, 0.05) !important;
-    color: var(--accent, #f5b942) !important;
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab .nav-tab-icon {
+    box-sizing: border-box !important;
+    width: 52px !important;
+    height: 28px !important;
+    padding: 4px 16px !important;
+    border-radius: 999px !important;
+    transition: background-color 0.2s ease, transform 0.22s cubic-bezier(0.34, 1.56, 0.64, 1) !important;
   }
 
-  html.is-android[data-theme] body:not(.mini-mode) .nav-tab-icon {
-    width: 21px !important;
-    height: 21px !important;
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab.active {
+    background: transparent !important;
+    color: var(--text, #ffffff) !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab.active .nav-tab-icon {
+    background: var(--accent-soft, rgba(78, 140, 255, 0.18)) !important;
+    color: var(--accent, #4e8cff) !important;
+    transform: scale(1.06);
   }
 
   html.is-android[data-theme] body:not(.mini-mode) .nav-tab-label {
@@ -496,21 +506,21 @@
   }
 
   html.is-android[data-theme] .primary-btn {
-    background: var(--accent, #f5b942) !important;
-    color: #0b0d12 !important;
+    background: var(--accent, #4e8cff) !important;
+    color: var(--accent-contrast, #ffffff) !important;
     font-weight: 700 !important;
     border: none !important;
-    border-radius: 12px !important;
-    box-shadow: none !important;
+    border-radius: 14px !important;
+    box-shadow: 0 6px 18px var(--accent-glow, rgba(78, 140, 255, 0.28)) !important;
     clip-path: none !important;
   }
 
   html.is-android[data-theme] .secondary-btn,
   html.is-android[data-theme] .pill-action-btn {
-    background: var(--panel-bg, #141822) !important;
-    color: var(--text, #f4f6fb) !important;
-    border: 1px solid var(--border, rgba(255, 255, 255, 0.1)) !important;
-    border-radius: 12px !important;
+    background: var(--card-bg, #1c1f28) !important;
+    color: var(--text, #ffffff) !important;
+    border: none !important;
+    border-radius: 14px !important;
     clip-path: none !important;
   }
 
@@ -862,7 +872,16 @@
     width: min(82vw, 312px) !important;
     height: auto !important;
     aspect-ratio: 1 / 1 !important;
-    border-radius: 16px !important;
+    border-radius: 20px !important;
+    border: none !important;
+    transform: scale(0.92);
+    box-shadow: 0 12px 28px rgba(0, 0, 0, 0.42) !important;
+    transition: transform 0.38s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.38s ease !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded.is-playing .cover-art-frame {
+    transform: scale(1);
+    box-shadow: 0 24px 54px rgba(0, 0, 0, 0.68) !important;
   }
 
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .turntable-wrap {
@@ -954,13 +973,55 @@
   }
 
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .play-orb {
-    width: 64px !important;
-    height: 64px !important;
-    border-radius: 50% !important;
-    background: var(--accent, #f5b942) !important;
-    color: #0b0d12 !important;
+    width: 68px !important;
+    height: 68px !important;
+    border-radius: 22px !important;
+    background: var(--accent, #4e8cff) !important;
+    color: var(--accent-contrast, #ffffff) !important;
     clip-path: none !important;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
+    box-shadow: 0 10px 26px var(--accent-glow, rgba(78, 140, 255, 0.34)) !important;
+    transition: border-radius 0.28s cubic-bezier(0.34, 1.56, 0.64, 1), transform 0.16s ease, background-color 0.2s ease !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded.is-playing .play-orb {
+    border-radius: 50% !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-controls .glass-icon-btn {
+    position: relative !important;
+    width: 48px !important;
+    height: 48px !important;
+    border-radius: 50% !important;
+    background: transparent !important;
+    border: none !important;
+    color: var(--text, #ffffff) !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-controls .glass-icon-btn.active {
+    color: var(--accent, #4e8cff) !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-shuffle.active::after,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-repeat.active::after {
+    content: "" !important;
+    position: absolute;
+    bottom: 4px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 4px;
+    height: 4px;
+    border-radius: 50%;
+    background: var(--accent, #4e8cff);
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-controls .glass-icon-btn:active {
+    background: rgba(255, 255, 255, 0.1) !important;
+    transform: scale(0.9) !important;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-like.active {
+    color: #ff476f !important;
+    transform: scale(1.12);
   }
 
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-bottom-tools {

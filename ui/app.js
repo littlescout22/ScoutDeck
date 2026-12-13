@@ -150,8 +150,15 @@ function applyTheme(theme, accent, gameMode, bgEffect) {
   const safeBg = isAndroidEnv ? 'clean' : (bgEffect || appConfig?.bg_effect || 'orbs');
   document.documentElement.setAttribute('data-bg', safeBg);
   if (isAndroidEnv) {
-    const mobileAccent = accent || '#ffcc26';
+    const mobileAccent = accent || '#4e8cff';
+    const cleanHex = String(mobileAccent).replace('#', '');
+    const fullHex = cleanHex.length === 3 ? cleanHex.split('').map((c) => c + c).join('') : cleanHex;
+    const r = parseInt(fullHex.slice(0, 2), 16) || 78;
+    const g = parseInt(fullHex.slice(2, 4), 16) || 140;
+    const b = parseInt(fullHex.slice(4, 6), 16) || 255;
+    const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
     document.documentElement.style.setProperty('--accent', mobileAccent);
+    document.documentElement.style.setProperty('--accent-contrast', lum > 0.62 ? '#0a0b0e' : '#ffffff');
     document.documentElement.style.setProperty('--accent-soft', hexToRgba(mobileAccent, 0.16));
     document.documentElement.style.setProperty('--accent-glow', hexToRgba(mobileAccent, 0.34));
   } else if (accent) {
@@ -1643,11 +1650,11 @@ async function renderSettings() {
 
   const accents = isAndroidEnv
     ? [
+        ['#4e8cff', 'VK X Синий'],
         ['#ffcc26', 'Яндекс Золото'],
         ['#38bdf8', 'Электрик циан'],
         ['#34d399', 'Изумруд'],
         ['#ff3b5c', 'Нео-кримсон'],
-        ['#a78bfa', 'Синтвейв'],
         ['#f4f4f5', 'Платина']
       ]
     : [
@@ -1664,7 +1671,7 @@ async function renderSettings() {
         <div class="proxy-row">
           <label>Тема оформления</label>
           <div class="seg-control" id="theme-seg" style="flex-wrap:wrap;">
-            <button type="button" class="seg-btn ${selectedTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian">Яндекс Dark</button>
+            <button type="button" class="seg-btn ${selectedTheme === 'obsidian' ? 'active' : ''}" data-theme="obsidian">VK X Dark</button>
             <button type="button" class="seg-btn ${selectedTheme === 'cyber-deck' ? 'active' : ''}" data-theme="cyber-deck">Полночь</button>
             <button type="button" class="seg-btn ${selectedTheme === 'retro' ? 'active' : ''}" data-theme="retro">Изумруд</button>
             <button type="button" class="seg-btn ${selectedTheme === 'minimal-zen' ? 'active' : ''}" data-theme="minimal-zen">Графит</button>
@@ -1988,7 +1995,7 @@ async function renderSettings() {
       selectedTheme = btn.dataset.theme;
       if (isAndroidEnv) {
         const themeDefaultAccent = {
-          'obsidian': '#ffcc26',
+          'obsidian': '#4e8cff',
           'cyber-deck': '#38bdf8',
           'retro': '#34d399',
           'minimal-zen': '#f4f4f5'
@@ -2269,6 +2276,7 @@ function applySnapshot(snap) {
   vinylDisc.classList.toggle('spinning', shouldSpin);
   tonearm.classList.toggle('engaged', snap.is_playing && !snap.is_buffering);
   btnPlay.classList.toggle('buffering', Boolean(snap.is_buffering));
+  vinylDeck?.classList.toggle('is-playing', Boolean(snap.is_playing && !snap.is_buffering));
 
   let deckVisual = appConfig?.deck_visual || (isAndroidEnv ? 'cover' : 'vinyl');
   if (isAndroidEnv && deckVisual === 'equalizer') deckVisual = 'cover';
