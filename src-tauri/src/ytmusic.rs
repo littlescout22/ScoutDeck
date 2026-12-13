@@ -1289,6 +1289,29 @@ pub async fn resolve_stream_url(
     anyhow::bail!("Не удалось получить аудиопоток YouTube Music (проверьте прокси)")
 }
 
+#[allow(dead_code)]
+pub async fn resolve_stream_with_route_fallback(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<(String, String, Option<String>)> {
+    if let Some((url, ua, is_direct)) = resolve_via_innertube(video_id, proxy, 1).await {
+        let px = if is_direct {
+            None
+        } else {
+            crate::config::mpv_proxy_arg(proxy)
+        };
+        return Ok((url, ua, px));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(hit) = resolve_via_ytdlp(video_id, proxy).await {
+            return Ok(hit);
+        }
+    }
+    let (url, ua) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await?;
+    Ok((url, ua, crate::config::mpv_proxy_arg(proxy)))
+}
+
 pub async fn resolve_stream_url_fallback(
     video_id: &str,
     proxy: &ProxyConfig,

@@ -2974,31 +2974,33 @@ pub fn run() {
                                     let first_err = err_msg.clone();
                                     tauri::async_runtime::spawn(async move {
                                         let yt_proxy = st_retry.config.read().await.proxies.yt.clone();
-                                        let fb_res = {
+                                        let fb_res: anyhow::Result<(String, String, Option<String>)> = {
                                             #[cfg(target_os = "android")]
                                             {
                                                 match resolve_yt_via_android_webview(&st_retry.app_handle, &tid).await {
-                                                    Ok(hit) => Ok(hit),
-                                                    Err(_) => ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy).await,
+                                                    Ok((u, ua)) => Ok((u, ua, None)),
+                                                    Err(_) => ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy)
+                                                        .await
+                                                        .map(|(u, ua)| (u, ua, mpv_proxy_arg(&yt_proxy))),
                                                 }
                                             }
                                             #[cfg(not(target_os = "android"))]
                                             {
-                                                ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy).await
+                                                ytmusic::resolve_stream_with_route_fallback(&tid, &yt_proxy).await
                                             }
                                         };
                                         match fb_res {
-                                            Ok((u, ua)) => {
+                                            Ok((u, ua, px)) => {
                                                 if st_retry.play_generation.load(Ordering::SeqCst) != gen_now {
                                                     return;
                                                 }
                                                 st_retry.stream_cache.write().await.insert(
                                                     tid,
-                                                    (u.clone(), ua.clone(), mpv_proxy_arg(&yt_proxy), std::time::Instant::now()),
+                                                    (u.clone(), ua.clone(), px.clone(), std::time::Instant::now()),
                                                 );
                                                 st_retry.mpv.send(MpvCmd::Load {
                                                     url: u,
-                                                    proxy: mpv_proxy_arg(&yt_proxy),
+                                                    proxy: px,
                                                     user_agent: Some(ua),
                                                 });
                                             }
