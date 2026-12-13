@@ -115,7 +115,7 @@
   right: 0;
   bottom: 0;
   z-index: 85;
-  background: #141822;
+  background: var(--panel-bg, #141822);
   border-top: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 20px 20px 0 0;
   padding: 14px 16px calc(22px + env(safe-area-inset-bottom, 0px));
@@ -190,27 +190,27 @@
   }
 
   html.is-android[data-theme="cyber-deck"] {
-    --bg-base: #070a12 !important;
-    --panel-bg: #0f1524 !important;
-    --card-bg: #111829 !important;
-    --card-hover: #182238 !important;
-    --border: rgba(112, 248, 255, 0.14) !important;
+    --bg-base: #050814 !important;
+    --panel-bg: #0d152b !important;
+    --card-bg: #111c38 !important;
+    --card-hover: #19294d !important;
+    --border: rgba(0, 240, 255, 0.28) !important;
   }
 
   html.is-android[data-theme="retro"] {
-    --bg-base: #080e0a !important;
-    --panel-bg: #101b14 !important;
-    --card-bg: #122017 !important;
-    --card-hover: #182b1f !important;
-    --border: rgba(56, 229, 140, 0.14) !important;
+    --bg-base: #051109 !important;
+    --panel-bg: #0c2114 !important;
+    --card-bg: #112b1b !important;
+    --card-hover: #183b25 !important;
+    --border: rgba(56, 229, 140, 0.28) !important;
   }
 
   html.is-android[data-theme="minimal-zen"] {
-    --bg-base: #09090b !important;
-    --panel-bg: #131317 !important;
-    --card-bg: #16161b !important;
-    --card-hover: #1f1f26 !important;
-    --border: rgba(255, 255, 255, 0.09) !important;
+    --bg-base: #0a0a0c !important;
+    --panel-bg: #151519 !important;
+    --card-bg: #1b1b21 !important;
+    --card-hover: #25252d !important;
+    --border: rgba(255, 255, 255, 0.14) !important;
   }
 
   html.is-android[data-theme] body {
@@ -247,7 +247,7 @@
     height: auto !important;
     min-height: 54px !important;
     padding: max(10px, env(safe-area-inset-top, 10px)) 14px 8px !important;
-    background: #0b0d12 !important;
+    background: var(--bg-base, #0b0d12) !important;
     border-bottom: 1px solid rgba(255, 255, 255, 0.07) !important;
     clip-path: none !important;
   }
@@ -279,7 +279,7 @@
     padding: 5px 9px !important;
     font-size: 12px !important;
     border-radius: 10px !important;
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border: 1px solid rgba(255, 255, 255, 0.1) !important;
     clip-path: none !important;
   }
@@ -296,7 +296,7 @@
     gap: 2px !important;
     height: calc(62px + env(safe-area-inset-bottom, 0px)) !important;
     padding: 4px 6px env(safe-area-inset-bottom, 0px) !important;
-    background: rgba(11, 13, 18, 0.97) !important;
+    background: var(--bg-base, #0b0d12) !important;
     border-top: 1px solid rgba(255, 255, 255, 0.08) !important;
     border-radius: 0 !important;
     clip-path: none !important;
@@ -368,7 +368,7 @@
     flex-direction: column !important;
     gap: 8px !important;
     padding: 10px 14px 8px !important;
-    background: #0b0d12 !important;
+    background: var(--bg-base, #0b0d12) !important;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
     flex-shrink: 0 !important;
   }
@@ -381,7 +381,7 @@
     width: 100% !important;
     min-height: 44px !important;
     border-radius: 12px !important;
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border: 1px solid rgba(255, 255, 255, 0.08) !important;
     clip-path: none !important;
   }
@@ -390,7 +390,7 @@
     width: 100% !important;
     display: grid !important;
     grid-template-columns: repeat(3, 1fr) !important;
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border-radius: 10px !important;
     padding: 3px !important;
     clip-path: none !important;
@@ -436,7 +436,7 @@
 
   .mobile-mix-card {
     flex: 0 0 132px;
-    background: #141822;
+    background: var(--panel-bg, #141822);
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 14px;
     padding: 8px;
@@ -449,7 +449,7 @@
   }
 
   .mobile-mix-card:active {
-    background: #1c2230;
+    background: var(--card-hover, #1c2230);
   }
 
   .mobile-mix-cover {
@@ -457,7 +457,7 @@
     aspect-ratio: 1 / 1;
     border-radius: 10px;
     object-fit: cover;
-    background: #1c2230;
+    background: var(--card-hover, #1c2230);
   }
 
   .mobile-mix-title {
@@ -511,7 +511,7 @@
     padding: 4px;
     margin-bottom: 12px;
     border-radius: 12px;
-    background: #141822;
+    background: var(--panel-bg, #141822);
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
 
@@ -537,7 +537,7 @@
   }
 
   html.is-android[data-theme] .track-row.active {
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border-color: rgba(245, 185, 66, 0.28) !important;
   }
 
@@ -622,7 +622,7 @@
     padding: 8px 10px 10px !important;
     border-radius: 14px !important;
     border: 1px solid rgba(255, 255, 255, 0.1) !important;
-    background: rgba(20, 24, 34, 0.86) !important;
+    background: var(--panel-bg, #141822) !important;
     backdrop-filter: blur(16px) !important;
     -webkit-backdrop-filter: blur(16px) !important;
     clip-path: none !important;
@@ -765,7 +765,7 @@
     border-radius: 0 !important;
     border: none !important;
     clip-path: none !important;
-    background: linear-gradient(180deg, #151926 0%, #0b0d12 58%) !important;
+    background: linear-gradient(180deg, var(--panel-bg, #141822) 0%, var(--bg-base, #0b0d12) 62%) !important;
     display: flex !important;
     flex-direction: column !important;
     align-items: stretch !important;
@@ -958,7 +958,7 @@
     width: 100% !important;
     min-height: 46px !important;
     border-radius: 12px !important;
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border: 1px solid rgba(255, 255, 255, 0.08) !important;
     color: #f4f6fb !important;
     display: inline-flex !important;
@@ -983,7 +983,7 @@
     overflow-y: auto !important;
     border-radius: 20px 20px 0 0 !important;
     padding: 16px 18px calc(24px + env(safe-area-inset-bottom, 0px)) !important;
-    background: rgba(20, 24, 34, 0.96) !important;
+    background: var(--panel-bg, #141822) !important;
     backdrop-filter: blur(18px) !important;
     -webkit-backdrop-filter: blur(18px) !important;
     border: none !important;
@@ -1006,7 +1006,7 @@
     max-width: 94vw !important;
     max-height: 84dvh !important;
     overflow-y: auto !important;
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border: 1px solid rgba(255, 255, 255, 0.12) !important;
     border-radius: 18px !important;
     clip-path: none !important;
@@ -1017,7 +1017,7 @@
     top: calc(env(safe-area-inset-top, 12px) + 12px) !important;
     bottom: auto !important;
     max-width: calc(100vw - 28px) !important;
-    background: #1c2230 !important;
+    background: var(--card-hover, #1c2230) !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
     color: #f4f6fb !important;
     box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55) !important;
@@ -1038,7 +1038,7 @@
   }
 
   html.is-android[data-theme] .card {
-    background: #141822 !important;
+    background: var(--panel-bg, #141822) !important;
     border: 1px solid rgba(255, 255, 255, 0.08) !important;
     border-radius: 16px !important;
     clip-path: none !important;
@@ -1089,12 +1089,17 @@
     }
   }
 
-  html.is-android[data-theme] .content-scroll > * {
-    animation: mobileViewIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
+  html.is-android[data-theme] .content-scroll.view-entering {
+    animation: mobileViewIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
-  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
-    animation: mobileSheetUp 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck {
+    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    will-change: transform;
+  }
+
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded:not(.gesturing) {
+    animation: mobileSheetUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
   html.is-android[data-theme] .track-action-sheet:not(.hidden),

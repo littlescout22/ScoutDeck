@@ -2159,6 +2159,12 @@ function switchView(view) {
   else if (view === 'offline') renderOffline();
   else if (view === 'queue') renderQueue();
   else if (view === 'settings') renderSettings();
+
+  if (isAndroidEnv && contentEl) {
+    contentEl.classList.remove('view-entering');
+    void contentEl.offsetWidth;
+    contentEl.classList.add('view-entering');
+  }
 }
 
 function updateAuthChips(vkLoggedIn, ytLoggedIn) {
@@ -3385,6 +3391,7 @@ function initMobileGestures() {
     dy = 0;
     axis = null;
     tracking = true;
+    vinylDeck.classList.add('gesturing');
     vinylDeck.style.transition = 'none';
     if (stageEl) stageEl.style.transition = 'none';
   }, { passive: true });
@@ -3393,22 +3400,22 @@ function initMobileGestures() {
     if (!tracking || e.touches.length !== 1) return;
     dx = e.touches[0].clientX - startX;
     dy = e.touches[0].clientY - startY;
-    if (!axis && (Math.abs(dx) > 10 || Math.abs(dy) > 10)) {
+    if (!axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
       axis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
     }
     const expanded = vinylDeck.classList.contains('mobile-expanded');
     if (axis === 'y') {
       if (expanded && dy > 0) {
-        const damped = Math.min(dy * 0.85, 320);
-        vinylDeck.style.transform = `translateY(${damped}px)`;
+        const damped = Math.min(dy * 0.9, 360);
+        vinylDeck.style.transform = `translate3d(0, ${damped}px, 0)`;
       } else if (!expanded && dy < 0) {
-        const damped = Math.max(dy * 0.45, -72);
-        vinylDeck.style.transform = `translateY(${damped}px)`;
+        const damped = Math.max(dy * 0.55, -84);
+        vinylDeck.style.transform = `translate3d(0, ${damped}px, 0)`;
       }
     } else if (axis === 'x' && expanded && stageEl) {
-      const clamped = Math.max(-120, Math.min(120, dx * 0.75));
-      stageEl.style.transform = `translateX(${clamped}px)`;
-      stageEl.style.opacity = String(Math.max(0.45, 1 - Math.abs(clamped) / 180));
+      const clamped = Math.max(-130, Math.min(130, dx * 0.8));
+      stageEl.style.transform = `translate3d(${clamped}px, 0, 0) scale(${1 - Math.abs(clamped) / 900})`;
+      stageEl.style.opacity = String(Math.max(0.45, 1 - Math.abs(clamped) / 190));
     }
   }, { passive: true });
 
@@ -3416,23 +3423,24 @@ function initMobileGestures() {
     if (!tracking) return;
     tracking = false;
     const expanded = vinylDeck.classList.contains('mobile-expanded');
-    vinylDeck.style.transition = 'transform 0.28s cubic-bezier(0.22, 1, 0.36, 1)';
+    vinylDeck.style.transition = 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1)';
     vinylDeck.style.transform = '';
     if (stageEl) {
-      stageEl.style.transition = 'transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease';
+      stageEl.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
       stageEl.style.transform = '';
       stageEl.style.opacity = '';
     }
     if (axis === 'y') {
-      if (!expanded && dy < -48) {
+      if (!expanded && dy < -44) {
         toggleMobileDeck(true);
-      } else if (expanded && dy > 88) {
+      } else if (expanded && dy > 82) {
         toggleMobileDeck(false);
       }
     } else if (axis === 'x' && expanded) {
-      if (dx < -68) btnNext?.click();
-      else if (dx > 68) btnPrev?.click();
+      if (dx < -64) btnNext?.click();
+      else if (dx > 64) btnPrev?.click();
     }
+    setTimeout(() => vinylDeck.classList.remove('gesturing'), 280);
   };
 
   vinylDeck.addEventListener('touchend', finishGesture, { passive: true });
