@@ -458,7 +458,7 @@ pub async fn search(query: &str, proxy: &ProxyConfig) -> anyhow::Result<Vec<Trac
         }
     }
     if merged.is_empty() {
-        if let Ok(fb) = crate::yt_fallback::search_fallback(query).await {
+        if let Ok(fb) = crate::yt_fallback::search_fallback(query, proxy).await {
             merged.extend(fb);
         }
     }
@@ -1062,7 +1062,7 @@ pub async fn resolve_stream_url(
         }
     }
 
-    if let Ok(fb) = crate::yt_fallback::resolve_stream_fallback(video_id).await {
+    if let Ok(fb) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await {
         return Ok(fb);
     }
 

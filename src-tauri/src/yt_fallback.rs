@@ -1,4 +1,4 @@
-use crate::models::{Source, Track};
+use crate::models::{ProxyConfig, Source, Track};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::OnceLock;
@@ -224,6 +224,7 @@ async fn resolve_via_doh(host: &str) -> Vec<std::net::IpAddr> {
     let urls = [
         format!("https://1.1.1.1/dns-query?name={host}&type=A"),
         format!("https://8.8.8.8/resolve?name={host}&type=A"),
+        format!("https://9.9.9.9:5053/dns-query?name={host}&type=A"),
     ];
 
     let mut ips = Vec::new();
@@ -239,20 +240,7 @@ async fn resolve_via_doh(host: &str) -> Vec<std::net::IpAddr> {
         let Ok(json) = resp.json::<Value>().await else {
             continue;
         };
-        if let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) {
-            for ans in answers {
-                if ans.get("type").and_then(|v| v.as_u64()) != Some(1) {
-                    continue;
-                }
-                if let Some(data) = ans.get("data").and_then(|v| v.as_str()) {
-                    if let Ok(ip) = data.parse::<std::net::IpAddr>() {
-                        if !ip.is_unspecified() && !ip.is_loopback() && !ips.contains(&ip) {
-                            ips.push(ip);
-                        }
-                    }
-                }
-            }
-        }
+        ips = extract_ip_from_doh_json(&json);
         if !ips.is_empty() {
             break;
         }
@@ -260,6 +248,25 @@ async fn resolve_via_doh(host: &str) -> Vec<std::net::IpAddr> {
 
     if !ips.is_empty() {
         doh_cache().write().await.insert(host.to_string(), ips.clone());
+    }
+    ips
+}
+
+pub(crate) fn extract_ip_from_doh_json(json: &Value) -> Vec<std::net::IpAddr> {
+    let mut ips = Vec::new();
+    if let Some(answers) = json.get("Answer").and_then(|v| v.as_array()) {
+        for ans in answers {
+            if ans.get("type").and_then(|v| v.as_u64()) != Some(1) {
+                continue;
+            }
+            if let Some(data) = ans.get("data").and_then(|v| v.as_str()) {
+                if let Ok(ip) = data.parse::<std::net::IpAddr>() {
+                    if !ip.is_unspecified() && !ip.is_loopback() && !ips.contains(&ip) {
+                        ips.push(ip);
+                    }
+                }
+            }
+        }
     }
     ips
 }
@@ -389,11 +396,11 @@ where
     out
 }
 
-pub async fn search_fallback(query: &str) -> anyhow::Result<Vec<Track>> {
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(7))
-        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) ScoutDeck/2.0")
-        .build()?;
+pub async fn search_fallback(query: &str, proxy: &ProxyConfig) -> anyhow::Result<Vec<Track>> {
+    let client = crate::config::build_client(
+        proxy,
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ScoutDeck/2.0",
+    )?;
     let encoded_q = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
 
     let piped_list = piped_store().read().await.clone();
@@ -518,12 +525,12 @@ pub async fn search_fallback(query: &str) -> anyhow::Result<Vec<Track>> {
     anyhow::bail!("Ни один из резервных инстансов Piped/Invidious не ответил")
 }
 
-pub async fn resolve_stream_fallback(video_id: &str) -> anyhow::Result<(String, String)> {
+pub async fn resolve_stream_fallback(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<(String, String)> {
     let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ScoutDeck/2.0";
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(7))
-        .user_agent(ua)
-        .build()?;
+    let client = crate::config::build_client(proxy, ua)?;
 
     let piped_list = piped_store().read().await.clone();
     for base in &piped_list {
@@ -629,4 +636,37 @@ pub async fn configure_vless_proxy(raw: &str) -> Result<String, String> {
     }
     VLESS_LOCAL_PORT.store(0, Ordering::Relaxed);
     Err("Для ссылки vless:// нужен запущенный локальный VPN-клиент (v2rayN/NekoBox/Hiddify на порту 10808 или 2080). Вставьте порт, например 127.0.0.1:10808".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ProxyConfig, ProxyMode};
+
+    #[test]
+    fn doh_json_filters_invalid_ips() {
+        let val = serde_json::json!({
+            "Answer": [
+                { "type": 5, "data": "142.250.1.1" },
+                { "type": 1, "data": "0.0.0.0" },
+                { "type": 1, "data": "127.0.0.1" },
+                { "type": 1, "data": "142.250.74.46" },
+                { "type": 1, "data": "142.250.74.46" }
+            ]
+        });
+        let ips = extract_ip_from_doh_json(&val);
+        assert_eq!(ips, vec!["142.250.74.46".parse::<std::net::IpAddr>().unwrap()]);
+    }
+
+    #[test]
+    fn direct_mode_returns_no_proxy_urls() {
+        set_tls_fallback_active(true);
+        let cfg = ProxyConfig {
+            mode: ProxyMode::Direct,
+            url: String::new(),
+        };
+        assert_eq!(crate::config::effective_proxy_url(&cfg), None);
+        assert_eq!(crate::config::mpv_proxy_arg(&cfg), Some(String::new()));
+        set_tls_fallback_active(false);
+    }
 }
