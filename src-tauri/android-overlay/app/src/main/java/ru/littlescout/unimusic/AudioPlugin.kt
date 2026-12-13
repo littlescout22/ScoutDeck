@@ -309,10 +309,15 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
                         u.contains("googlevideo.com/videoplayback") &&
                         (u.contains("mime=audio") || u.contains("itag=140") || u.contains("itag=251") || u.contains("itag=250") || u.contains("itag=249") || u.contains("itag=139"))
                     ) {
+                        android.util.Log.i("ScoutDeckYT", "Intercepted [${request.method}] $u")
                         val cleaned = u
                             .replace(Regex("([?&])range=[^&]*&?"), "$1")
                             .replace(Regex("([?&])rn=[^&]*&?"), "$1")
                             .replace(Regex("([?&])rbuf=[^&]*&?"), "$1")
+                            .replace(Regex("([?&])ump=[^&]*&?"), "$1")
+                            .replace(Regex("([?&])srfvp=[^&]*&?"), "$1")
+                            .replace(Regex("([?&])alr=[^&]*&?"), "$1")
+                            .replace("?&", "?")
                             .trimEnd('&', '?')
                         YtResolveState.streamUrl = cleaned
                         YtResolveState.userAgent = ua
