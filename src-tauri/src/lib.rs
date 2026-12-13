@@ -27,7 +27,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{mpsc, Mutex, RwLock};
 
-type StreamCacheMap = std::collections::HashMap<String, (String, String, std::time::Instant)>;
+type StreamCacheMap = std::collections::HashMap<String, (String, String, Option<String>, std::time::Instant)>;
 
 struct AppState {
     config: Arc<RwLock<AppConfig>>,
@@ -276,15 +276,15 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                 Source::Yt => async {
                     let cached = {
                         let cache = state.stream_cache.read().await;
-                        cache.get(&track.id).and_then(|(u, ua, ts)| {
+                        cache.get(&track.id).and_then(|(u, ua, px, ts)| {
                             if ts.elapsed().as_secs() < 1500 {
-                                Some((u.clone(), ua.clone()))
+                                Some((u.clone(), ua.clone(), px.clone()))
                             } else {
                                 None
                             }
                         })
                     };
-                    let (url, ua) = if let Some(hit) = cached {
+                    let (url, ua, playback_proxy) = if let Some(hit) = cached {
                         hit
                     } else {
                         let res = resolve_yt_stream_smart(&state.app_handle, &track.id, &cfg.proxies.yt)
@@ -292,11 +292,11 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                             .map_err(|e| e.to_string())?;
                         state.stream_cache.write().await.insert(
                             track.id.clone(),
-                            (res.0.clone(), res.1.clone(), std::time::Instant::now()),
+                            (res.0.clone(), res.1.clone(), res.2.clone(), std::time::Instant::now()),
                         );
                         res
                     };
-                    Ok((url, mpv_proxy_arg(&cfg.proxies.yt), Some(ua)))
+                    Ok((url, playback_proxy, Some(ua)))
                 }
                 .await,
             };
@@ -474,14 +474,14 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                 .read()
                 .await
                 .get(&nid)
-                .map(|(_, _, ts)| ts.elapsed().as_secs() < 1500)
+                .map(|(_, _, _, ts)| ts.elapsed().as_secs() < 1500)
                 .unwrap_or(false);
             if !already {
-                if let Ok((u, ua)) = ytmusic::resolve_stream_url(&nid, &yt_proxy).await {
+                if let Ok((u, ua, px)) = ytmusic::resolve_stream_with_route(&nid, &yt_proxy).await {
                     cache_arc
                         .write()
                         .await
-                        .insert(nid, (u, ua, std::time::Instant::now()));
+                        .insert(nid, (u, ua, px, std::time::Instant::now()));
                 }
             }
         });
@@ -535,7 +535,7 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
             }
             let cached_url = {
                 let cache = cache_arc.read().await;
-                cache.get(&next_t.id).and_then(|(u, ua, ts)| {
+                cache.get(&next_t.id).and_then(|(u, ua, _, ts)| {
                     if ts.elapsed().as_secs() < 1500 {
                         Some((u.clone(), ua.clone()))
                     } else {
@@ -546,13 +546,13 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
             let resolved = if let Some(hit) = cached_url {
                 Ok(hit)
             } else {
-                match ytmusic::resolve_stream_url(&next_t.id, &yt_proxy).await {
-                    Ok(r) => {
+                match ytmusic::resolve_stream_with_route(&next_t.id, &yt_proxy).await {
+                    Ok((u, ua, px)) => {
                         cache_arc.write().await.insert(
                             next_t.id.clone(),
-                            (r.0.clone(), r.1.clone(), std::time::Instant::now()),
+                            (u.clone(), ua.clone(), px, std::time::Instant::now()),
                         );
-                        Ok(r)
+                        Ok((u, ua))
                     }
                     Err(e) => Err(e),
                 }
@@ -980,7 +980,7 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
             Source::Yt => {
                 let cached = {
                     let cache = state.stream_cache.read().await;
-                    cache.get(&track.id).and_then(|(u, ua, ts)| {
+                    cache.get(&track.id).and_then(|(u, ua, _, ts)| {
                         if ts.elapsed().as_secs() < 1500 {
                             Some((u.clone(), ua.clone()))
                         } else {
@@ -991,14 +991,14 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
                 let (u, ua) = if let Some(hit) = cached {
                     hit
                 } else {
-                    let r = ytmusic::resolve_stream_url(&track.id, &cfg.proxies.yt)
+                    let (u, ua, px) = ytmusic::resolve_stream_with_route(&track.id, &cfg.proxies.yt)
                         .await
                         .map_err(|e| e.to_string())?;
                     state.stream_cache.write().await.insert(
                         track.id.clone(),
-                        (r.0.clone(), r.1.clone(), std::time::Instant::now()),
+                        (u.clone(), ua.clone(), px, std::time::Instant::now()),
                     );
-                    r
+                    (u, ua)
                 };
                 (u, ua, cfg.proxies.yt.clone())
             }
@@ -2235,22 +2235,23 @@ async fn resolve_yt_stream_smart(
     app: &AppHandle,
     video_id: &str,
     yt_proxy: &crate::models::ProxyConfig,
-) -> anyhow::Result<(String, String)> {
+) -> anyhow::Result<(String, String, Option<String>)> {
     #[cfg(target_os = "android")]
     {
         if let Some(hit) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
-            return Ok(hit);
+            return Ok((hit.0, hit.1, mpv_proxy_arg(yt_proxy)));
         }
         match resolve_yt_via_android_webview(app, video_id).await {
-            Ok(hit) => return Ok(hit),
+            Ok((u, ua)) => return Ok((u, ua, None)),
             Err(e) => eprintln!("[ytmusic] Android WebView fallback err: {e}"),
         }
-        return crate::yt_fallback::resolve_stream_fallback(video_id, yt_proxy).await;
+        let (u, ua) = crate::yt_fallback::resolve_stream_fallback(video_id, yt_proxy).await?;
+        return Ok((u, ua, mpv_proxy_arg(yt_proxy)));
     }
     #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        ytmusic::resolve_stream_url(video_id, yt_proxy).await
+        ytmusic::resolve_stream_with_route(video_id, yt_proxy).await
     }
 }
 
@@ -2993,7 +2994,7 @@ pub fn run() {
                                                 }
                                                 st_retry.stream_cache.write().await.insert(
                                                     tid,
-                                                    (u.clone(), ua.clone(), std::time::Instant::now()),
+                                                    (u.clone(), ua.clone(), mpv_proxy_arg(&yt_proxy), std::time::Instant::now()),
                                                 );
                                                 st_retry.mpv.send(MpvCmd::Load {
                                                     url: u,
