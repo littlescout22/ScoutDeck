@@ -287,7 +287,7 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                     let (url, ua) = if let Some(hit) = cached {
                         hit
                     } else {
-                        let res = ytmusic::resolve_stream_url(&track.id, &cfg.proxies.yt)
+                        let res = resolve_yt_stream_smart(&state.app_handle, &track.id, &cfg.proxies.yt)
                             .await
                             .map_err(|e| e.to_string())?;
                         state.stream_cache.write().await.insert(
@@ -2184,6 +2184,77 @@ async fn set_autostart(enable: bool, state: State<'_, Arc<AppState>>) -> Result<
 }
 
 #[cfg(target_os = "android")]
+async fn resolve_yt_via_android_webview(
+    app: &AppHandle,
+    video_id: &str,
+) -> anyhow::Result<(String, String)> {
+    let ah = app
+        .try_state::<AndroidPlayerHandle>()
+        .ok_or_else(|| anyhow::anyhow!("Android-плагин не инициализирован"))?;
+    let handle = ah.0.clone();
+
+    handle
+        .run_mobile_plugin::<serde_json::Value>(
+            "startYtStreamResolve",
+            serde_json::json!({ "videoId": video_id }),
+        )
+        .map_err(|e| anyhow::anyhow!("startYtStreamResolve failed: {e}"))?;
+
+    for _ in 0..45 {
+        tokio::time::sleep(std::time::Duration::from_millis(320)).await;
+        let Ok(val) = handle.run_mobile_plugin::<serde_json::Value>(
+            "pollYtStreamResolve",
+            serde_json::json!({}),
+        ) else {
+            continue;
+        };
+        if val
+            .get("inProgress")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        let url = val.get("url").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let ua = val
+            .get("userAgent")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36")
+            .trim();
+        if !url.is_empty() {
+            eprintln!("[ytmusic] resolved via Android WebView stream interceptor");
+            return Ok((url.to_string(), ua.to_string()));
+        }
+        let err = val.get("error").and_then(|v| v.as_str()).unwrap_or("WebView error");
+        anyhow::bail!("{err}");
+    }
+    anyhow::bail!("Android WebView stream resolve timeout")
+}
+
+async fn resolve_yt_stream_smart(
+    app: &AppHandle,
+    video_id: &str,
+    yt_proxy: &crate::models::ProxyConfig,
+) -> anyhow::Result<(String, String)> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(hit) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
+            return Ok(hit);
+        }
+        match resolve_yt_via_android_webview(app, video_id).await {
+            Ok(hit) => return Ok(hit),
+            Err(e) => eprintln!("[ytmusic] Android WebView fallback err: {e}"),
+        }
+        return crate::yt_fallback::resolve_stream_fallback(video_id, yt_proxy).await;
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        ytmusic::resolve_stream_url(video_id, yt_proxy).await
+    }
+}
+
+#[cfg(target_os = "android")]
 async fn run_android_auth_flow(
     mode: &'static str,
     app: AppHandle,
@@ -2902,7 +2973,20 @@ pub fn run() {
                                     let first_err = err_msg.clone();
                                     tauri::async_runtime::spawn(async move {
                                         let yt_proxy = st_retry.config.read().await.proxies.yt.clone();
-                                        match ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy).await {
+                                        let fb_res = {
+                                            #[cfg(target_os = "android")]
+                                            {
+                                                match resolve_yt_via_android_webview(&st_retry.app_handle, &tid).await {
+                                                    Ok(hit) => Ok(hit),
+                                                    Err(_) => ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy).await,
+                                                }
+                                            }
+                                            #[cfg(not(target_os = "android"))]
+                                            {
+                                                ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy).await
+                                            }
+                                        };
+                                        match fb_res {
                                             Ok((u, ua)) => {
                                                 if st_retry.play_generation.load(Ordering::SeqCst) != gen_now {
                                                     return;

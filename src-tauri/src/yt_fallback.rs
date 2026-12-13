@@ -574,27 +574,17 @@ pub async fn resolve_stream_fallback(
         let Ok(val) = resp.json::<Value>().await else {
             continue;
         };
-        if let Some(formats) = val.get("adaptiveFormats").and_then(|f| f.as_array()) {
-            let mut best: Option<(u64, String)> = None;
-            for fmt in formats {
-                let mime = fmt.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                if !mime.starts_with("audio/") {
-                    continue;
-                }
-                let Some(s_url) = fmt.get("url").and_then(|u| u.as_str()) else {
-                    continue;
-                };
-                let bitrate = fmt
-                    .get("bitrate")
-                    .and_then(|b| b.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| b.as_u64()))
-                    .unwrap_or(0);
-                if best.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
-                    best = Some((bitrate, s_url.to_string()));
-                }
-            }
-            if let Some((_, best_url)) = best {
-                return Ok((best_url, ua.to_string()));
-            }
+        if val
+            .get("adaptiveFormats")
+            .and_then(|f| f.as_array())
+            .map(|a| !a.is_empty())
+            .unwrap_or(false)
+        {
+            // Use Invidious local=true proxy so ExoPlayer/mpv does not get 403 from an IP-bound googlevideo URL.
+            return Ok((
+                format!("{base}/latest_version?id={video_id}&itag=140&local=true"),
+                ua.to_string(),
+            ));
         }
     }
 

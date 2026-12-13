@@ -80,6 +80,29 @@ class AuthWebArgs {
     var proxyPort: Int = 0
 }
 
+@InvokeArg
+class ResolveYtArgs {
+    lateinit var videoId: String
+}
+
+private object YtResolveState {
+    @Volatile var inProgress: Boolean = false
+    @Volatile var generation: Int = 0
+    @Volatile var streamUrl: String? = null
+    @Volatile var userAgent: String? = null
+    @Volatile var error: String? = null
+    @Volatile var activeWebView: WebView? = null
+
+    fun reset(): Int {
+        generation += 1
+        inProgress = true
+        streamUrl = null
+        userAgent = null
+        error = null
+        return generation
+    }
+}
+
 private object AuthState {
     @Volatile var inProgress: Boolean = false
     @Volatile var authType: String? = null
@@ -227,6 +250,109 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
         }
         activity.startActivity(intent)
         invoke.resolve()
+    }
+
+    @Command
+    fun startYtStreamResolve(invoke: Invoke) {
+        val args = invoke.parseArgs(ResolveYtArgs::class.java)
+        val videoId = args.videoId.trim()
+        if (videoId.isEmpty()) {
+            invoke.reject("empty videoId")
+            return
+        }
+        val gen = YtResolveState.reset()
+        val ua = "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        activity.runOnUiThread {
+            fun cleanupWebView(wv: WebView?) {
+                if (wv == null) return
+                try {
+                    wv.stopLoading()
+                    wv.loadUrl("about:blank")
+                    (wv.parent as? ViewGroup)?.removeView(wv)
+                    wv.destroy()
+                } catch (_: Exception) {}
+                if (YtResolveState.activeWebView === wv) {
+                    YtResolveState.activeWebView = null
+                }
+            }
+
+            cleanupWebView(YtResolveState.activeWebView)
+
+            val wv = WebView(activity).apply {
+                alpha = 0f
+                layoutParams = ViewGroup.LayoutParams(1, 1)
+            }
+            YtResolveState.activeWebView = wv
+
+            val cm = CookieManager.getInstance()
+            cm.setAcceptCookie(true)
+            cm.setAcceptThirdPartyCookies(wv, true)
+
+            wv.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                userAgentString = ua
+            }
+
+            wv.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): android.webkit.WebResourceResponse? {
+                    val u = request?.url?.toString() ?: return null
+                    if (
+                        YtResolveState.generation == gen &&
+                        YtResolveState.inProgress &&
+                        u.contains("googlevideo.com/videoplayback") &&
+                        (u.contains("mime=audio") || u.contains("itag=140") || u.contains("itag=251") || u.contains("itag=250") || u.contains("itag=249") || u.contains("itag=139"))
+                    ) {
+                        val cleaned = u
+                            .replace(Regex("([?&])range=[^&]*&?"), "$1")
+                            .replace(Regex("([?&])rn=[^&]*&?"), "$1")
+                            .replace(Regex("([?&])rbuf=[^&]*&?"), "$1")
+                            .trimEnd('&', '?')
+                        YtResolveState.streamUrl = cleaned
+                        YtResolveState.userAgent = ua
+                        YtResolveState.inProgress = false
+                        AudioBridge.mainHandler.post { cleanupWebView(wv) }
+                    }
+                    return null
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (YtResolveState.generation != gen || !YtResolveState.inProgress) return
+                    val js = "(function(){try{var m=function(){document.querySelectorAll('video,audio').forEach(function(v){v.muted=true;v.volume=0;if(v.paused)v.play().catch(function(){});});};m();setTimeout(m,700);setTimeout(m,1600);var b=document.querySelector('#play-pause-button,.ytmusic-player-bar tp-yt-paper-icon-button,button.ytp-large-play-button');if(b)b.click();}catch(e){}})();"
+                    view?.evaluateJavascript(js, null)
+                }
+            }
+
+            val root = activity.window?.decorView as? ViewGroup
+            root?.addView(wv)
+            wv.loadUrl("https://music.youtube.com/watch?v=$videoId")
+
+            AudioBridge.mainHandler.postDelayed({
+                if (YtResolveState.generation == gen && YtResolveState.inProgress) {
+                    YtResolveState.error = "WebView stream timeout"
+                    YtResolveState.inProgress = false
+                    cleanupWebView(wv)
+                }
+            }, 14000)
+        }
+        invoke.resolve()
+    }
+
+    @Command
+    fun pollYtStreamResolve(invoke: Invoke) {
+        val res = JSObject()
+        res.put("inProgress", YtResolveState.inProgress)
+        res.put("url", YtResolveState.streamUrl ?: "")
+        res.put("userAgent", YtResolveState.userAgent ?: "")
+        res.put("error", YtResolveState.error ?: "")
+        invoke.resolve(res)
     }
 
     @Command

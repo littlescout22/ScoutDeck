@@ -1122,6 +1122,14 @@ async fn resolve_via_innertube(
     None
 }
 
+#[allow(dead_code)]
+pub async fn resolve_via_innertube_only(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> Option<(String, String)> {
+    resolve_via_innertube(video_id, proxy, 0).await
+}
+
 pub async fn resolve_stream_url(
     video_id: &str,
     proxy: &ProxyConfig,
