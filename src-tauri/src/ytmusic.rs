@@ -1296,6 +1296,12 @@ pub async fn resolve_stream_url_fallback(
     if let Some((url, ua, _)) = resolve_via_innertube(video_id, proxy, 1).await {
         return Ok((url, ua));
     }
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some((url, ua, _)) = resolve_via_ytdlp(video_id, proxy).await {
+            return Ok((url, ua));
+        }
+    }
     if let Ok(fb) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await {
         return Ok(fb);
     }

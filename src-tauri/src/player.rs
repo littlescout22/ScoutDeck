@@ -257,13 +257,17 @@ impl MpvEngine {
                                             _ => {}
                                         }
                                     }
-                                    "end-file"
-                                        if matches!(
-                                            val.get("reason").and_then(|v| v.as_str()),
-                                            Some("eof" | "error")
-                                        ) =>
-                                    {
-                                        let _ = event_tx.send(PlayerEvent::TrackEnded);
+                                    "end-file" => {
+                                        let reason = val.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                                        if reason == "eof" {
+                                            let _ = event_tx.send(PlayerEvent::TrackEnded);
+                                        } else if reason == "error" {
+                                            let f_err = val
+                                                .get("file_error")
+                                                .and_then(|v| v.as_str())
+                                                .unwrap_or("Ошибка воспроизведения потока");
+                                            let _ = event_tx.send(PlayerEvent::Error(format!("mpv: {f_err}")));
+                                        }
                                     }
                                     _ => {}
                                 }
