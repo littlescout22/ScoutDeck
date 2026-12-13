@@ -289,17 +289,18 @@ async fn connect_with_doh_fallback(target_addr: &str) -> anyhow::Result<TcpStrea
         }
     }
 
-    // Try system DNS first
-    if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target_addr)).await {
-        return Ok(stream);
-    }
-
-    // Fallback to DoH (1.1.1.1 / 8.8.8.8) when ISP/system DNS fails or returns NXDOMAIN
+    // Prefer DoH (1.1.1.1 / 8.8.8.8 / 9.9.9.9) first to avoid poisoned ISP DNS IPs
+    // that accept TCP :443 only to stall or reset TLS.
     let ips = resolve_via_doh(host).await;
     for ip in ips {
         if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect((ip, port))).await {
             return Ok(stream);
         }
+    }
+
+    // Fallback to system DNS if DoH resolvers are unreachable
+    if let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(target_addr)).await {
+        return Ok(stream);
     }
 
     anyhow::bail!("Failed to connect to {target_addr} via system DNS and DoH")

@@ -2710,6 +2710,12 @@ pub fn run() {
                     (g.proxies.yt.clone(), g.warp_profile.clone())
                 };
                 if yt_cfg.mode == crate::models::ProxyMode::Warp {
+                    #[cfg(target_os = "android")]
+                    {
+                        if crate::yt_fallback::ensure_tls_fragmenter().await.is_ok() {
+                            crate::yt_fallback::set_tls_fallback_active(true);
+                        }
+                    }
                     let fb = crate::config::normalize_proxy_url(&yt_cfg.url);
                     match st_warp
                         .warp

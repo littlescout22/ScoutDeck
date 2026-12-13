@@ -981,10 +981,10 @@ pub(crate) const INNERTUBE_CLIENTS: &[InnerTubeProfile] = &[
     },
     InnerTubeProfile {
         name: "IOS",
-        version: "19.45.4",
-        ua: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+        version: "20.10.4",
+        ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         os_name: "iOS",
-        os_version: "18.1.0.22B83",
+        os_version: "18.3.2.22D82",
         android_sdk: None,
     },
     InnerTubeProfile {
@@ -1053,40 +1053,69 @@ async fn resolve_via_innertube(
         "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
         "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
     ];
-    for prof in INNERTUBE_CLIENTS.iter().skip(start_idx) {
-        let Ok(client) = build_client(proxy, prof.ua) else {
-            continue;
-        };
-        let mut client_obj = json!({
-            "clientName": prof.name,
-            "clientVersion": prof.version,
-            "osName": prof.os_name,
-            "osVersion": prof.os_version,
-            "hl": "ru",
-            "gl": "US"
-        });
-        if let Some(sdk) = prof.android_sdk {
-            client_obj["androidSdkVersion"] = json!(sdk);
-        }
-        let mut context = json!({ "client": client_obj });
-        if prof.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
-            context["thirdParty"] = json!({ "embedUrl": "https://music.youtube.com/" });
-        }
-        let body = json!({
-            "context": context,
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-        for endpoint in endpoints {
-            let Ok(res) = client.post(endpoint).json(&body).send().await else {
+    let direct_cfg = ProxyConfig {
+        mode: crate::models::ProxyMode::Direct,
+        url: String::new(),
+    };
+    let mut proxy_candidates: Vec<&ProxyConfig> = Vec::with_capacity(2);
+    if proxy.mode == crate::models::ProxyMode::Warp {
+        // When a system VPN is active (common on Android), Direct succeeds in ~200ms while
+        // local TLS fragmentation may be dropped by the VPN tunnel; if Direct is blocked,
+        // fall through to Warp (DoH + TLS fragmenter).
+        proxy_candidates.push(&direct_cfg);
+        proxy_candidates.push(proxy);
+    } else {
+        proxy_candidates.push(proxy);
+    }
+
+    for cand_proxy in proxy_candidates {
+        for prof in INNERTUBE_CLIENTS.iter().skip(start_idx) {
+            let Ok(client) = build_client(cand_proxy, prof.ua) else {
                 continue;
             };
-            let Ok(val) = res.json::<Value>().await else {
-                continue;
-            };
-            if let Some(url) = extract_best_audio_url(&val) {
-                return Some((url, prof.ua.to_string()));
+            let mut client_obj = json!({
+                "clientName": prof.name,
+                "clientVersion": prof.version,
+                "osName": prof.os_name,
+                "osVersion": prof.os_version,
+                "hl": "ru",
+                "gl": "US"
+            });
+            if let Some(sdk) = prof.android_sdk {
+                client_obj["androidSdkVersion"] = json!(sdk);
+            }
+            let mut context = json!({ "client": client_obj });
+            if prof.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
+                context["thirdParty"] = json!({ "embedUrl": "https://music.youtube.com/" });
+            }
+            let body = json!({
+                "context": context,
+                "videoId": video_id,
+                "contentCheckOk": true,
+                "racyCheckOk": true
+            });
+            for endpoint in endpoints {
+                let Ok(Ok(res)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(7),
+                    client.post(endpoint).json(&body).send(),
+                )
+                .await
+                else {
+                    continue;
+                };
+                if !res.status().is_success() {
+                    eprintln!("[ytmusic] {} HTTP {} ({endpoint})", prof.name, res.status());
+                    continue;
+                }
+                let Ok(val) = res.json::<Value>().await else {
+                    continue;
+                };
+                if let Some(url) = extract_best_audio_url(&val) {
+                    return Some((url, prof.ua.to_string()));
+                }
+                if let Some(st) = val.get("playabilityStatus") {
+                    eprintln!("[ytmusic] {} no audio url: {}", prof.name, st);
+                }
             }
         }
     }

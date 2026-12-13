@@ -183,6 +183,9 @@
     --specular: rgba(255, 255, 255, 0.14) !important;
     --text: #f4f6fb !important;
     --text-dim: #949bb2 !important;
+    --accent: #f5b942 !important;
+    --accent-soft: rgba(245, 185, 66, 0.16) !important;
+    --accent-glow: rgba(245, 185, 66, 0.34) !important;
     --ctrl-radius: 10px !important;
     --pill-radius: 10px !important;
     --seg-radius: 10px !important;
@@ -204,6 +207,8 @@
     opacity: 0.25 !important;
   }
 
+  html[data-theme] body:not(.mini-mode) .nav-tab.nav-tab-mobile-hidden,
+  html[data-theme] body:not(.mini-mode) .nav-tab.nav-tab-desktop-only,
   html[data-theme] .win-controls,
   html[data-theme] .nav-tab-mobile-hidden,
   html[data-theme] .nav-tab-desktop-only {
@@ -325,6 +330,8 @@
   }
 
   html[data-theme] body:not(.mini-mode) .stage-main {
+    display: flex !important;
+    flex-direction: column !important;
     height: 100% !important;
     border: none !important;
     border-radius: 0 !important;
@@ -336,12 +343,17 @@
   }
 
   html[data-theme] body:not(.mini-mode) .stage-toolbar {
-    display: flex !important;
+    display: none !important;
     flex-direction: column !important;
     gap: 8px !important;
-    padding: 10px 14px 6px !important;
+    padding: 10px 14px 8px !important;
     background: #0b0d12 !important;
-    border-bottom: 1px solid rgba(255, 255, 255, 0.05) !important;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06) !important;
+    flex-shrink: 0 !important;
+  }
+
+  html[data-theme] body[data-view="search"]:not(.mini-mode) .stage-toolbar {
+    display: flex !important;
   }
 
   html[data-theme] body:not(.mini-mode) .search-capsule {
@@ -370,10 +382,105 @@
   }
 
   html[data-theme] body:not(.mini-mode) .content-scroll {
-    height: calc(100% - 96px) !important;
+    flex: 1 1 auto !important;
+    height: auto !important;
+    min-height: 0 !important;
     padding: 10px 14px calc(152px + env(safe-area-inset-bottom, 0px)) !important;
     overflow-y: auto !important;
     overflow-x: hidden !important;
+  }
+
+  /* Obsidian Velvet Mobile Home Layout */
+  .mobile-quick-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .mobile-mix-row {
+    display: flex;
+    gap: 10px;
+    overflow-x: auto;
+    padding-bottom: 4px;
+    margin: 0 -14px 16px;
+    padding-left: 14px;
+    padding-right: 14px;
+    scrollbar-width: none;
+  }
+
+  .mobile-mix-row::-webkit-scrollbar {
+    display: none;
+  }
+
+  .mobile-mix-card {
+    flex: 0 0 132px;
+    background: #141822;
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    border-radius: 14px;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    cursor: pointer;
+    text-align: left;
+    color: #f4f6fb;
+  }
+
+  .mobile-mix-card:active {
+    background: #1c2230;
+  }
+
+  .mobile-mix-cover {
+    width: 100%;
+    aspect-ratio: 1 / 1;
+    border-radius: 10px;
+    object-fit: cover;
+    background: #1c2230;
+  }
+
+  .mobile-mix-title {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.25;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+  }
+
+  .mobile-mix-sub {
+    font-size: 11px;
+    color: #949bb2;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  html[data-theme] .primary-btn {
+    background: #f5b942 !important;
+    color: #0b0d12 !important;
+    font-weight: 700 !important;
+    border: none !important;
+    border-radius: 12px !important;
+    box-shadow: none !important;
+    clip-path: none !important;
+  }
+
+  html[data-theme] .secondary-btn,
+  html[data-theme] .pill-action-btn {
+    background: #141822 !important;
+    color: #f4f6fb !important;
+    border: 1px solid rgba(255, 255, 255, 0.1) !important;
+    border-radius: 12px !important;
+    clip-path: none !important;
+  }
+
+  html[data-theme] .seg-btn.active,
+  html[data-theme] .deck-mode-btn.active {
+    background: rgba(245, 185, 66, 0.16) !important;
+    color: #f5b942 !important;
+    border-color: rgba(245, 185, 66, 0.3) !important;
   }
 
   .mobile-music-subtabs {
@@ -886,11 +993,13 @@
 
   html[data-theme] .toast {
     z-index: 100 !important;
-    bottom: calc(146px + env(safe-area-inset-bottom, 0px)) !important;
+    top: calc(env(safe-area-inset-top, 12px) + 12px) !important;
+    bottom: auto !important;
     max-width: calc(100vw - 28px) !important;
     background: #1c2230 !important;
     border: 1px solid rgba(255, 255, 255, 0.14) !important;
     color: #f4f6fb !important;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55) !important;
   }
 
   /* Ensure 44px touch target minimum & single column cards */

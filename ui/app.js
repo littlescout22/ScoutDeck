@@ -135,10 +135,14 @@ function applyTheme(theme, accent, gameMode, bgEffect) {
   document.documentElement.setAttribute('data-game-mode', gameMode ? 'true' : 'false');
   const safeBg = isAndroidEnv ? 'clean' : (bgEffect || appConfig?.bg_effect || 'orbs');
   document.documentElement.setAttribute('data-bg', safeBg);
-  if (accent) {
+  const staleDesktopCrimson = new Set(['#ff2e4c', '#f43f5e', '#ff3b5c', '#e11d48']);
+  if (isAndroidEnv) {
+    const mobileAccent = (!accent || staleDesktopCrimson.has(String(accent).toLowerCase())) ? '#f5b942' : accent;
+    document.documentElement.style.setProperty('--accent', mobileAccent);
+    document.documentElement.style.setProperty('--accent-soft', 'rgba(245, 185, 66, 0.16)');
+    document.documentElement.style.setProperty('--accent-glow', 'rgba(245, 185, 66, 0.34)');
+  } else if (accent) {
     document.documentElement.style.setProperty('--accent', accent);
-  } else if (isAndroidEnv) {
-    document.documentElement.style.setProperty('--accent', '#f5b942');
   } else {
     document.documentElement.style.removeProperty('--accent');
   }
@@ -762,64 +766,85 @@ async function renderHome(force = false) {
   const ytCharts = homeCache.yt_charts || [];
   let chartsExpanded = false;
 
-  let html = `
-    <div class="home-section-head" style="margin-bottom:14px;">
-      <div>
-        <h2 style="margin:0;">${isAndroidEnv ? greeting : `${greeting}, нетраннер`}</h2>
-        <p class="section-sub">Собрали всё в одной деке: миксы, чарты, недавние и оффлайн-кэш</p>
-      </div>
-      <div class="home-section-actions">
-        <button id="home-refresh-btn" class="pill-action-btn">↻ Обновить обзор</button>
-      </div>
-    </div>
-
-    <div class="widgets-grid">
-      <div class="widget-card hero-wave">
-        <div class="widget-title"><span>Быстрый микс</span><span>VK + YT</span></div>
-        <div class="widget-big">${lastPlaylist ? esc(lastPlaylist.title) : 'Общая волна'}</div>
-        <p class="section-sub">${lastPlaylist ? 'Продолжи последний плейлист или запусти общую волну.' : 'Смешанный плейлист из твоей коллекции, рекомендаций VK и чартов YouTube.'}</p>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button id="w-play-mix" class="primary-btn" style="flex:1;">Запустить микс</button>
-          ${lastPlaylist ? '<button id="w-open-last-pl" class="secondary-btn">Открыть плейлист</button>' : ''}
+  const isMobileLayout = window.innerWidth <= 768;
+  let html = '';
+  if (isMobileLayout) {
+    html = `
+      <div class="home-section-head" style="margin-bottom:10px;">
+        <div>
+          <h2 style="margin:0; font-size:22px;">${greeting}</h2>
+        </div>
+        <div class="home-section-actions">
+          <button id="home-refresh-btn" class="pill-action-btn" aria-label="Обновить обзор">↻</button>
         </div>
       </div>
 
-      <div class="widget-card">
-        <div class="widget-title"><span>Оффлайн-доступ</span><span>${offlineTracks.length} треков</span></div>
-        <div class="widget-big">${offlinePlaylists.length > 0 ? `${offlinePlaylists.length} плейлистов` : 'Локальный кэш'}</div>
-        <p class="section-sub">${offlineTracks.length > 0 ? 'Готово к запуску даже без интернета.' : 'Сохраняй треки кнопкой ⬇ для работы без сети.'}</p>
-        <div style="display:flex; gap:8px; flex-wrap:wrap;">
-          <button id="w-play-offline" class="primary-btn" style="flex:1;" ${offlineTracks.length === 0 ? 'disabled' : ''}>▶ Играть оффлайн</button>
-          <button id="w-open-offline" class="secondary-btn">Открыть</button>
+      <div class="mobile-quick-actions">
+        <button id="w-play-mix" class="primary-btn" style="flex:1;">▶ Общая волна</button>
+        <button id="w-open-offline" class="secondary-btn">Оффлайн (${offlineTracks.length})</button>
+        ${lastPlaylist ? '<button id="w-open-last-pl" class="secondary-btn" title="Последний плейлист">Плейлист</button>' : ''}
+      </div>
+    `;
+  } else {
+    html = `
+      <div class="home-section-head" style="margin-bottom:14px;">
+        <div>
+          <h2 style="margin:0;">${greeting}, нетраннер</h2>
+          <p class="section-sub">Собрали всё в одной деке: миксы, чарты, недавние и оффлайн-кэш</p>
+        </div>
+        <div class="home-section-actions">
+          <button id="home-refresh-btn" class="pill-action-btn">↻ Обновить обзор</button>
         </div>
       </div>
 
-      <div class="widget-card">
-        <div class="widget-title"><span>Таймер сна</span><span id="w-sleep-status">${sleepLabel}</span></div>
-        <div class="widget-big">Авто-пауза</div>
-        <div class="sleep-pills">
-          <button class="eq-preset-btn" data-sleep="15">15 мин</button>
-          <button class="eq-preset-btn" data-sleep="30">30 мин</button>
-          <button class="eq-preset-btn" data-sleep="60">60 мин</button>
-          <button class="eq-preset-btn" data-sleep="0">Выкл</button>
+      <div class="widgets-grid">
+        <div class="widget-card hero-wave">
+          <div class="widget-title"><span>Быстрый микс</span><span>VK + YT</span></div>
+          <div class="widget-big">${lastPlaylist ? esc(lastPlaylist.title) : 'Общая волна'}</div>
+          <p class="section-sub">${lastPlaylist ? 'Продолжи последний плейлист или запусти общую волну.' : 'Смешанный плейлист из твоей коллекции, рекомендаций VK и чартов YouTube.'}</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="w-play-mix" class="primary-btn" style="flex:1;">Запустить микс</button>
+            ${lastPlaylist ? '<button id="w-open-last-pl" class="secondary-btn">Открыть плейлист</button>' : ''}
+          </div>
         </div>
-      </div>
 
-      <div class="widget-card">
-        <div class="widget-title"><span>Недавно играли</span><span>${recentList.length}</span></div>
-        <div class="recent-chips">
-          ${recentList.length === 0
-            ? '<p class="section-sub">История появится после первого трека</p>'
-            : recentList.slice(0, 3).map((t, i) => `
-              <div class="recent-chip" data-rec-idx="${i}">
-                <img src="${esc(t.cover_url || '')}" alt="" />
-                <span>${esc(t.artist)} · ${esc(t.title)}</span>
-              </div>
-            `).join('')}
+        <div class="widget-card">
+          <div class="widget-title"><span>Оффлайн-доступ</span><span>${offlineTracks.length} треков</span></div>
+          <div class="widget-big">${offlinePlaylists.length > 0 ? `${offlinePlaylists.length} плейлистов` : 'Локальный кэш'}</div>
+          <p class="section-sub">${offlineTracks.length > 0 ? 'Готово к запуску даже без интернета.' : 'Сохраняй треки кнопкой ⬇ для работы без сети.'}</p>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button id="w-play-offline" class="primary-btn" style="flex:1;" ${offlineTracks.length === 0 ? 'disabled' : ''}>▶ Играть оффлайн</button>
+            <button id="w-open-offline" class="secondary-btn">Открыть</button>
+          </div>
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-title"><span>Таймер сна</span><span id="w-sleep-status">${sleepLabel}</span></div>
+          <div class="widget-big">Авто-пауза</div>
+          <div class="sleep-pills">
+            <button class="eq-preset-btn" data-sleep="15">15 мин</button>
+            <button class="eq-preset-btn" data-sleep="30">30 мин</button>
+            <button class="eq-preset-btn" data-sleep="60">60 мин</button>
+            <button class="eq-preset-btn" data-sleep="0">Выкл</button>
+          </div>
+        </div>
+
+        <div class="widget-card">
+          <div class="widget-title"><span>Недавно играли</span><span>${recentList.length}</span></div>
+          <div class="recent-chips">
+            ${recentList.length === 0
+              ? '<p class="section-sub">История появится после первого трека</p>'
+              : recentList.slice(0, 3).map((t, i) => `
+                <div class="recent-chip" data-rec-idx="${i}">
+                  <img src="${esc(t.cover_url || '')}" alt="" />
+                  <span>${esc(t.artist)} · ${esc(t.title)}</span>
+                </div>
+              `).join('')}
+          </div>
         </div>
       </div>
-    </div>
-  `;
+    `;
+  }
   if (!homeCache.vk_logged_in || !homeCache.yt_logged_in) {
     html += `<div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(240px, 1fr)); gap:12px; margin-bottom:18px;">`;
     if (!homeCache.vk_logged_in) {
@@ -2091,6 +2116,7 @@ function switchView(view) {
   toggleMobileDeck(false);
   closeMobileSheets();
   currentView = view;
+  document.body.dataset.view = view;
   const isCompactNav = window.innerWidth <= 768;
   document.querySelectorAll('.nav-tab').forEach((b) => {
     const targetTab = (isCompactNav && (view === 'playlists' || view === 'offline')) ? 'library' : view;
@@ -2100,7 +2126,10 @@ function switchView(view) {
   });
 
   if (view === 'home') renderHome();
-  else if (view === 'search') renderSearch();
+  else if (view === 'search') {
+    renderSearch();
+    if (isCompactNav) setTimeout(() => document.getElementById('global-search')?.focus(), 80);
+  }
   else if (view === 'library') renderLibrary();
   else if (view === 'playlists') renderPlaylists();
   else if (view === 'offline') renderOffline();
