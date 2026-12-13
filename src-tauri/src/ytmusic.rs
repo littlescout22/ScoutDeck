@@ -1148,6 +1148,12 @@ pub async fn resolve_stream_with_route(
     video_id: &str,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<(String, String, Option<String>)> {
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(hit) = resolve_via_ytdlp(video_id, proxy).await {
+            return Ok(hit);
+        }
+    }
     if let Some((url, ua, is_direct)) = resolve_via_innertube(video_id, proxy, 0).await {
         let playback_proxy = if is_direct {
             None
@@ -1155,12 +1161,6 @@ pub async fn resolve_stream_with_route(
             crate::config::mpv_proxy_arg(proxy)
         };
         return Ok((url, ua, playback_proxy));
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        if let Some(hit) = resolve_via_ytdlp(video_id, proxy).await {
-            return Ok(hit);
-        }
     }
     let (url, ua) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await?;
     Ok((url, ua, crate::config::mpv_proxy_arg(proxy)))
@@ -1175,10 +1175,10 @@ async fn resolve_via_ytdlp(
     let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
     let mut proxy_attempts: Vec<Option<String>> = Vec::new();
     if proxy.mode == crate::models::ProxyMode::Warp {
+        proxy_attempts.push(None);
         if let Some(p) = crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()) {
             proxy_attempts.push(Some(p));
         }
-        proxy_attempts.push(None);
     } else {
         proxy_attempts.push(crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()));
     }
@@ -1302,6 +1302,12 @@ pub async fn resolve_stream_with_route_fallback(
     video_id: &str,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<(String, String, Option<String>)> {
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(hit) = resolve_via_ytdlp(video_id, proxy).await {
+            return Ok(hit);
+        }
+    }
     if let Some((url, ua, is_direct)) = resolve_via_innertube(video_id, proxy, 1).await {
         let px = if is_direct {
             None
@@ -1309,12 +1315,6 @@ pub async fn resolve_stream_with_route_fallback(
             crate::config::mpv_proxy_arg(proxy)
         };
         return Ok((url, ua, px));
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        if let Some(hit) = resolve_via_ytdlp(video_id, proxy).await {
-            return Ok(hit);
-        }
     }
     let (url, ua) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await?;
     Ok((url, ua, crate::config::mpv_proxy_arg(proxy)))

@@ -174,7 +174,7 @@
    Obsidian Velvet + Tactical Source Tags (Zero Desktop Theme Bleed-Through)
    ============================================================================ */
 @media (max-width: 768px) {
-  html[data-theme] {
+  html.is-android[data-theme] {
     --bg-base: #0b0d12 !important;
     --panel-bg: #141822 !important;
     --card-bg: #141822 !important;
@@ -192,31 +192,31 @@
     --panel-radius: 16px !important;
   }
 
-  html[data-theme] body {
+  html.is-android[data-theme] body {
     background: #0b0d12 !important;
     font-family: -apple-system, BlinkMacSystemFont, 'Roboto', 'Inter', 'Segoe UI', sans-serif !important;
     overflow: hidden;
   }
 
-  html[data-theme] body::after,
-  html[data-theme] .ambient-orbs {
+  html.is-android[data-theme] body::after,
+  html.is-android[data-theme] .ambient-orbs {
     display: none !important;
   }
 
-  html[data-theme] .ambient-bg {
+  html.is-android[data-theme] .ambient-bg {
     opacity: 0.25 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .nav-tab.nav-tab-mobile-hidden,
-  html[data-theme] body:not(.mini-mode) .nav-tab.nav-tab-desktop-only,
-  html[data-theme] .win-controls,
-  html[data-theme] .nav-tab-mobile-hidden,
-  html[data-theme] .nav-tab-desktop-only {
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab.nav-tab-mobile-hidden,
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab.nav-tab-desktop-only,
+  html.is-android[data-theme] .win-controls,
+  html.is-android[data-theme] .nav-tab-mobile-hidden,
+  html.is-android[data-theme] .nav-tab-desktop-only {
     display: none !important;
   }
 
   /* Compact Single-Row Top Header */
-  html[data-theme] body:not(.mini-mode) .top-dock {
+  html.is-android[data-theme] body:not(.mini-mode) .top-dock {
     position: relative !important;
     z-index: 30 !important;
     display: flex !important;
@@ -231,14 +231,14 @@
     clip-path: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .brand {
+  html.is-android[data-theme] body:not(.mini-mode) .brand {
     display: flex !important;
     align-items: center !important;
     gap: 8px !important;
     min-width: 0;
   }
 
-  html[data-theme] body:not(.mini-mode) .brand-name {
+  html.is-android[data-theme] body:not(.mini-mode) .brand-name {
     display: inline !important;
     font-size: 16px !important;
     font-weight: 700 !important;
@@ -246,14 +246,14 @@
     font-family: inherit !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .top-actions {
+  html.is-android[data-theme] body:not(.mini-mode) .top-actions {
     display: flex !important;
     align-items: center !important;
     gap: 6px !important;
     flex-shrink: 0;
   }
 
-  html[data-theme] body:not(.mini-mode) .service-chip {
+  html.is-android[data-theme] body:not(.mini-mode) .service-chip {
     min-height: 36px !important;
     padding: 5px 9px !important;
     font-size: 12px !important;
@@ -264,7 +264,7 @@
   }
 
   /* 4-Tab Fixed Bottom Navigation */
-  html[data-theme] body:not(.mini-mode) .nav-capsule {
+  html.is-android[data-theme] body:not(.mini-mode) .nav-capsule {
     position: fixed !important;
     left: 0 !important;
     right: 0 !important;
@@ -284,7 +284,7 @@
     box-shadow: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .nav-tab {
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab {
     display: flex !important;
     flex-direction: column !important;
     align-items: center !important;
@@ -301,17 +301,17 @@
     box-shadow: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .nav-tab.active {
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab.active {
     background: rgba(255, 255, 255, 0.05) !important;
     color: var(--accent, #f5b942) !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .nav-tab-icon {
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab-icon {
     width: 21px !important;
     height: 21px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .nav-tab-label {
+  html.is-android[data-theme] body:not(.mini-mode) .nav-tab-label {
     font-size: 11px !important;
     font-weight: 600 !important;
     line-height: 1.1 !important;
@@ -320,7 +320,7 @@
   }
 
   /* Workspace & Main Content Area */
-  html[data-theme] body:not(.mini-mode) .workspace {
+  html.is-android[data-theme] body:not(.mini-mode) .workspace {
     display: block !important;
     grid-template-columns: 1fr !important;
     height: calc(100dvh - 54px - env(safe-area-inset-top, 0px)) !important;
@@ -329,7 +329,7 @@
     overflow: hidden !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .stage-main {
+  html.is-android[data-theme] body:not(.mini-mode) .stage-main {
     display: flex !important;
     flex-direction: column !important;
     height: 100% !important;
@@ -342,7 +342,7 @@
     overflow: hidden !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .stage-toolbar {
+  html.is-android[data-theme] body:not(.mini-mode) .stage-toolbar {
     display: none !important;
     flex-direction: column !important;
     gap: 8px !important;
@@ -352,11 +352,11 @@
     flex-shrink: 0 !important;
   }
 
-  html[data-theme] body[data-view="search"]:not(.mini-mode) .stage-toolbar {
+  html.is-android[data-theme] body[data-view="search"]:not(.mini-mode) .stage-toolbar {
     display: flex !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .search-capsule {
+  html.is-android[data-theme] body:not(.mini-mode) .search-capsule {
     width: 100% !important;
     min-height: 44px !important;
     border-radius: 12px !important;
@@ -365,7 +365,7 @@
     clip-path: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .filter-segment {
+  html.is-android[data-theme] body:not(.mini-mode) .filter-segment {
     width: 100% !important;
     display: grid !important;
     grid-template-columns: repeat(3, 1fr) !important;
@@ -375,13 +375,13 @@
     clip-path: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .filter-segment .seg-btn {
+  html.is-android[data-theme] body:not(.mini-mode) .filter-segment .seg-btn {
     min-height: 36px !important;
     font-size: 13px !important;
     border-radius: 8px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .content-scroll {
+  html.is-android[data-theme] body:not(.mini-mode) .content-scroll {
     flex: 1 1 auto !important;
     height: auto !important;
     min-height: 0 !important;
@@ -457,7 +457,7 @@
     text-overflow: ellipsis;
   }
 
-  html[data-theme] .primary-btn {
+  html.is-android[data-theme] .primary-btn {
     background: #f5b942 !important;
     color: #0b0d12 !important;
     font-weight: 700 !important;
@@ -467,8 +467,8 @@
     clip-path: none !important;
   }
 
-  html[data-theme] .secondary-btn,
-  html[data-theme] .pill-action-btn {
+  html.is-android[data-theme] .secondary-btn,
+  html.is-android[data-theme] .pill-action-btn {
     background: #141822 !important;
     color: #f4f6fb !important;
     border: 1px solid rgba(255, 255, 255, 0.1) !important;
@@ -476,14 +476,14 @@
     clip-path: none !important;
   }
 
-  html[data-theme] .seg-btn.active,
-  html[data-theme] .deck-mode-btn.active {
+  html.is-android[data-theme] .seg-btn.active,
+  html.is-android[data-theme] .deck-mode-btn.active {
     background: rgba(245, 185, 66, 0.16) !important;
     color: #f5b942 !important;
     border-color: rgba(245, 185, 66, 0.3) !important;
   }
 
-  .mobile-music-subtabs {
+  html.is-android .mobile-music-subtabs {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
@@ -494,7 +494,7 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
   }
 
-  .mobile-music-subtabs .seg-btn {
+  html.is-android .mobile-music-subtabs .seg-btn {
     min-height: 40px !important;
     font-size: 13px;
     font-weight: 600;
@@ -502,7 +502,7 @@
   }
 
   /* Clean Mobile Track Rows with Tactical Source Tag */
-  html[data-theme] .track-row {
+  html.is-android[data-theme] .track-row {
     display: grid !important;
     grid-template-columns: 46px minmax(0, 1fr) auto auto 44px !important;
     align-items: center !important;
@@ -515,53 +515,53 @@
     clip-path: none !important;
   }
 
-  html[data-theme] .track-row.active {
+  html.is-android[data-theme] .track-row.active {
     background: #141822 !important;
     border-color: rgba(245, 185, 66, 0.28) !important;
   }
 
-  html[data-theme] .track-row .track-idx,
-  html[data-theme] .track-row .track-save-yt-btn,
-  html[data-theme] .track-row .track-cache-btn,
-  html[data-theme] .track-row .track-next-btn,
-  html[data-theme] .track-row .track-enqueue-btn,
-  html[data-theme] .track-row .track-like-btn {
+  html.is-android[data-theme] .track-row .track-idx,
+  html.is-android[data-theme] .track-row .track-save-yt-btn,
+  html.is-android[data-theme] .track-row .track-cache-btn,
+  html.is-android[data-theme] .track-row .track-next-btn,
+  html.is-android[data-theme] .track-row .track-enqueue-btn,
+  html.is-android[data-theme] .track-row .track-like-btn {
     display: none !important;
   }
 
-  html[data-theme] .track-row .track-cover {
+  html.is-android[data-theme] .track-row .track-cover {
     width: 46px !important;
     height: 46px !important;
     border-radius: 9px !important;
     object-fit: cover !important;
   }
 
-  html[data-theme] .track-row .track-title {
+  html.is-android[data-theme] .track-row .track-title {
     font-size: 14.5px !important;
     font-weight: 600 !important;
     color: #f4f6fb !important;
   }
 
-  html[data-theme] .track-row .track-artist {
+  html.is-android[data-theme] .track-row .track-artist {
     font-size: 12.5px !important;
     color: #949bb2 !important;
   }
 
-  html[data-theme] .track-row .track-source-dur {
+  html.is-android[data-theme] .track-row .track-source-dur {
     display: flex !important;
     flex-direction: column !important;
     align-items: flex-end !important;
     gap: 3px !important;
   }
 
-  html[data-theme] .track-row .track-dur {
+  html.is-android[data-theme] .track-row .track-dur {
     font-size: 11.5px !important;
     color: #949bb2 !important;
   }
 
-  html[data-theme] .mobile-track-more,
-  html[data-theme] .track-row .track-remove-btn,
-  html[data-theme] .track-row .track-remove-yt-btn {
+  html.is-android[data-theme] .mobile-track-more,
+  html.is-android[data-theme] .track-row .track-remove-btn,
+  html.is-android[data-theme] .track-row .track-remove-yt-btn {
     display: inline-flex !important;
     align-items: center;
     justify-content: center;
@@ -578,14 +578,14 @@
   }
 
   /* Hide Top/Bottom Chrome While Now Playing Sheet Is Expanded */
-  body.mobile-sheet-open .top-dock,
-  body.mobile-sheet-open .nav-capsule {
+  html.is-android body.mobile-sheet-open .top-dock,
+  html.is-android body.mobile-sheet-open .nav-capsule {
     visibility: hidden !important;
     pointer-events: none !important;
   }
 
   /* Floating Frosted Mini-Player (Glass Dose #1) */
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) {
     position: fixed !important;
     left: 10px !important;
     right: 10px !important;
@@ -613,24 +613,24 @@
     box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45) !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded)::before {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded)::before {
     display: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-mobile-header,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-mode-switch,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .tonearm,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-progress,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-bottom-tools,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-shuffle,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-prev,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-repeat,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta-badges,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-deck-toggle {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-mobile-header,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-mode-switch,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .tonearm,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-progress,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-bottom-tools,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-shuffle,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-prev,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-repeat,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta-badges,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-deck-toggle {
     display: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-mini-progress {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-mini-progress {
     display: block !important;
     position: absolute;
     left: 0;
@@ -640,12 +640,12 @@
     background: rgba(255, 255, 255, 0.1);
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-mini-progress-fill {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .mobile-mini-progress-fill {
     height: 100%;
     background: var(--accent, #f5b942);
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-stage {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-stage {
     position: relative !important;
     width: 44px !important;
     height: 44px !important;
@@ -655,35 +655,35 @@
     margin: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .cover-art-frame {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .cover-art-frame {
     width: 44px !important;
     height: 44px !important;
     border-radius: 9px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .cover-art-placeholder {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .cover-art-placeholder {
     font-size: 20px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .turntable-wrap,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-platter {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .turntable-wrap,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-platter {
     width: 44px !important;
     height: 44px !important;
     margin: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-disc {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-disc {
     width: 42px !important;
     height: 42px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-label {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .vinyl-label {
     width: 24px !important;
     height: 24px !important;
     border-width: 1px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta {
     flex: 1 1 0 !important;
     min-width: 0 !important;
     text-align: left !important;
@@ -691,7 +691,7 @@
     margin: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta h2 {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta h2 {
     font-size: 13.5px !important;
     font-weight: 600 !important;
     margin: 0 !important;
@@ -700,13 +700,13 @@
     text-overflow: ellipsis !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta p {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-meta p {
     font-size: 11.5px !important;
     margin: 2px 0 0 !important;
     color: #949bb2 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-controls {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .deck-controls {
     display: flex !important;
     align-items: center !important;
     gap: 4px !important;
@@ -715,7 +715,7 @@
     margin: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .play-orb {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) .play-orb {
     width: 44px !important;
     height: 44px !important;
     border-radius: 50% !important;
@@ -724,7 +724,7 @@
     box-shadow: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-next {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck:not(.mobile-expanded) #btn-next {
     width: 44px !important;
     height: 44px !important;
     border: none !important;
@@ -732,7 +732,7 @@
   }
 
   /* Fullscreen Now Playing Sheet */
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
     position: fixed !important;
     inset: 0 !important;
     z-index: 60 !important;
@@ -755,8 +755,8 @@
     overflow-x: hidden !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-mobile-deck-toggle,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-mobile-queue {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-mobile-deck-toggle,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded #btn-mobile-queue {
     display: inline-flex !important;
     align-items: center !important;
     justify-content: center !important;
@@ -770,7 +770,7 @@
     color: #f4f6fb !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mobile-header {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mobile-header {
     display: flex !important;
     align-items: center !important;
     justify-content: space-between !important;
@@ -779,7 +779,7 @@
     flex-shrink: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mode-switch {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mode-switch {
     display: flex !important;
     align-items: center !important;
     gap: 2px !important;
@@ -789,18 +789,18 @@
     border: 1px solid rgba(255, 255, 255, 0.08) !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mode-btn[data-deck-mode="equalizer"] {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mode-btn[data-deck-mode="equalizer"] {
     display: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mode-btn {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-mode-btn {
     min-height: 36px !important;
     padding: 5px 12px !important;
     font-size: 12.5px !important;
     border-radius: 9px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-stage {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-stage {
     position: relative !important;
     flex: 1 1 auto !important;
     min-height: 220px !important;
@@ -811,42 +811,42 @@
     margin: 4px 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .cover-art-frame {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .cover-art-frame {
     width: min(72vw, 290px) !important;
     height: auto !important;
     aspect-ratio: 1 / 1 !important;
     border-radius: 18px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .turntable-wrap {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .turntable-wrap {
     width: min(68vw, 260px) !important;
     height: min(68vw, 260px) !important;
     margin: 0 auto !important;
     position: relative !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .vinyl-platter {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .vinyl-platter {
     width: 100% !important;
     height: 100% !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .vinyl-disc {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .vinyl-disc {
     width: 94% !important;
     height: 94% !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .vinyl-label {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .vinyl-label {
     width: 44% !important;
     height: 44% !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-lyrics-stage {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-lyrics-stage {
     width: 100% !important;
     height: 100% !important;
     max-height: 310px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta {
     width: 100% !important;
     text-align: left !important;
     padding: 0 2px !important;
@@ -854,14 +854,14 @@
     flex-shrink: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta-badges {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta-badges {
     display: flex !important;
     align-items: center !important;
     gap: 8px !important;
     margin-bottom: 6px !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta h2 {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta h2 {
     font-size: 20px !important;
     font-weight: 700 !important;
     line-height: 1.25 !important;
@@ -873,13 +873,13 @@
     margin: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta p {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-meta p {
     font-size: 14px !important;
     color: #949bb2 !important;
     margin: 4px 0 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-progress {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-progress {
     width: 100% !important;
     display: grid !important;
     grid-template-columns: auto 1fr auto !important;
@@ -888,13 +888,13 @@
     flex-shrink: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .time-label {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .time-label {
     font-variant-numeric: tabular-nums !important;
     font-size: 12px !important;
     color: #949bb2 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-controls {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-controls {
     width: 100% !important;
     max-width: 340px !important;
     margin: 4px auto !important;
@@ -905,7 +905,7 @@
     flex-shrink: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .play-orb {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .play-orb {
     width: 64px !important;
     height: 64px !important;
     border-radius: 50% !important;
@@ -915,25 +915,25 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4) !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-bottom-tools {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-bottom-tools {
     width: 100% !important;
     display: block !important;
     flex-shrink: 0 !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .volume-wrap,
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-inline-extra {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .volume-wrap,
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-inline-extra {
     display: none !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-tools-primary {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-tools-primary {
     display: grid !important;
     grid-template-columns: repeat(4, 1fr) !important;
     gap: 8px !important;
     width: 100% !important;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-tools-primary > button {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded .deck-tools-primary > button {
     width: 100% !important;
     min-height: 46px !important;
     border-radius: 12px !important;
@@ -949,7 +949,7 @@
   }
 
   /* Bottom Sheet for Deck Options (Glass Dose #2) */
-  html[data-theme] .deck-options-popover:not(.hidden) {
+  html.is-android[data-theme] .deck-options-popover:not(.hidden) {
     position: fixed !important;
     left: 0 !important;
     right: 0 !important;
@@ -970,17 +970,17 @@
     box-shadow: 0 -16px 48px rgba(0, 0, 0, 0.72) !important;
   }
 
-  .mobile-only-opt {
+  html.is-android .mobile-only-opt {
     display: flex !important;
   }
 
   /* Modals & Toasts Safe Layers */
-  html[data-theme] .eq-modal {
+  html.is-android[data-theme] .eq-modal {
     z-index: 90 !important;
   }
 
-  html[data-theme] .eq-panel,
-  html[data-theme] .modal-card {
+  html.is-android[data-theme] .eq-panel,
+  html.is-android[data-theme] .modal-card {
     width: 94vw !important;
     max-width: 94vw !important;
     max-height: 84dvh !important;
@@ -991,7 +991,7 @@
     clip-path: none !important;
   }
 
-  html[data-theme] .toast {
+  html.is-android[data-theme] .toast {
     z-index: 100 !important;
     top: calc(env(safe-area-inset-top, 12px) + 12px) !important;
     bottom: auto !important;
@@ -1003,20 +1003,20 @@
   }
 
   /* Ensure 44px touch target minimum & single column cards */
-  html[data-theme] .glass-icon-btn,
-  html[data-theme] .primary-btn,
-  html[data-theme] .secondary-btn,
-  html[data-theme] .seg-btn {
+  html.is-android[data-theme] .glass-icon-btn,
+  html.is-android[data-theme] .primary-btn,
+  html.is-android[data-theme] .secondary-btn,
+  html.is-android[data-theme] .seg-btn {
     min-height: 44px;
   }
 
-  html[data-theme] .widgets-grid,
-  html[data-theme] .rec-grid {
+  html.is-android[data-theme] .widgets-grid,
+  html.is-android[data-theme] .rec-grid {
     grid-template-columns: 1fr !important;
     gap: 8px !important;
   }
 
-  html[data-theme] .card {
+  html.is-android[data-theme] .card {
     background: #141822 !important;
     border: 1px solid rgba(255, 255, 255, 0.08) !important;
     border-radius: 16px !important;
@@ -1024,24 +1024,24 @@
   }
 
   /* Simplify Mobile Section Headers */
-  html[data-theme] .home-section-head {
+  html.is-android[data-theme] .home-section-head {
     gap: 8px !important;
     margin-bottom: 10px !important;
   }
 
-  html[data-theme] .home-section-head h2 {
+  html.is-android[data-theme] .home-section-head h2 {
     font-size: 18px !important;
     letter-spacing: -0.01em !important;
   }
 
-  html[data-theme] .home-section-head .section-sub {
+  html.is-android[data-theme] .home-section-head .section-sub {
     display: none !important;
   }
 
-  html[data-theme] #btn-my-shuffle,
-  html[data-theme] #btn-my-refresh,
-  html[data-theme] #btn-vk-shuffle,
-  html[data-theme] #btn-charts-shuffle {
+  html.is-android[data-theme] #btn-my-shuffle,
+  html.is-android[data-theme] #btn-my-refresh,
+  html.is-android[data-theme] #btn-vk-shuffle,
+  html.is-android[data-theme] #btn-charts-shuffle {
     display: none !important;
   }
 
@@ -1068,48 +1068,48 @@
     }
   }
 
-  html[data-theme] .content-scroll > * {
+  html.is-android[data-theme] .content-scroll > * {
     animation: mobileViewIn 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
-  html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
     animation: mobileSheetUp 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
-  html[data-theme] .track-action-sheet:not(.hidden),
-  html[data-theme] .deck-options-popover:not(.hidden) {
+  html.is-android[data-theme] .track-action-sheet:not(.hidden),
+  html.is-android[data-theme] .deck-options-popover:not(.hidden) {
     animation: mobileSheetUp 0.22s cubic-bezier(0.22, 1, 0.36, 1) both;
   }
 
-  html[data-theme] .track-row,
-  html[data-theme] .nav-tab,
-  html[data-theme] .play-orb,
-  html[data-theme] .primary-btn,
-  html[data-theme] .secondary-btn,
-  html[data-theme] .mobile-mix-card {
+  html.is-android[data-theme] .track-row,
+  html.is-android[data-theme] .nav-tab,
+  html.is-android[data-theme] .play-orb,
+  html.is-android[data-theme] .primary-btn,
+  html.is-android[data-theme] .secondary-btn,
+  html.is-android[data-theme] .mobile-mix-card {
     transition: transform 0.14s ease, background-color 0.16s ease, opacity 0.16s ease !important;
   }
 
-  html[data-theme] .track-row:active,
-  html[data-theme] .mobile-mix-card:active {
+  html.is-android[data-theme] .track-row:active,
+  html.is-android[data-theme] .mobile-mix-card:active {
     transform: scale(0.985) !important;
   }
 
-  html[data-theme] .nav-tab:active,
-  html[data-theme] .primary-btn:active,
-  html[data-theme] .secondary-btn:active {
+  html.is-android[data-theme] .nav-tab:active,
+  html.is-android[data-theme] .primary-btn:active,
+  html.is-android[data-theme] .secondary-btn:active {
     transform: scale(0.96) !important;
   }
 
-  html[data-theme] .play-orb:active {
+  html.is-android[data-theme] .play-orb:active {
     transform: scale(0.92) !important;
   }
 
   @media (prefers-reduced-motion: reduce) {
-    html[data-theme] .content-scroll > *,
-    html[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded,
-    html[data-theme] .track-action-sheet:not(.hidden),
-    html[data-theme] .deck-options-popover:not(.hidden) {
+    html.is-android[data-theme] .content-scroll > *,
+    html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded,
+    html.is-android[data-theme] .track-action-sheet:not(.hidden),
+    html.is-android[data-theme] .deck-options-popover:not(.hidden) {
       animation: none !important;
     }
   }

@@ -766,7 +766,7 @@ async function renderHome(force = false) {
   const ytCharts = homeCache.yt_charts || [];
   let chartsExpanded = false;
 
-  const isMobileLayout = window.innerWidth <= 768;
+  const isMobileLayout = isAndroidEnv;
   let html = '';
   if (isMobileLayout) {
     html = `
@@ -2117,7 +2117,7 @@ function switchView(view) {
   closeMobileSheets();
   currentView = view;
   document.body.dataset.view = view;
-  const isCompactNav = window.innerWidth <= 768;
+  const isCompactNav = isAndroidEnv;
   document.querySelectorAll('.nav-tab').forEach((b) => {
     const targetTab = (isCompactNav && (view === 'playlists' || view === 'offline')) ? 'library' : view;
     const isActive = b.dataset.view === targetTab;
