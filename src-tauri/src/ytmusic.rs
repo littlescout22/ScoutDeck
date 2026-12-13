@@ -961,103 +961,196 @@ pub async fn get_playlist_tracks(
     Ok(tracks)
 }
 
-pub async fn resolve_stream_url(
-    video_id: &str,
-    proxy: &ProxyConfig,
-) -> anyhow::Result<(String, String)> {
-    // 1. Fast path: direct ANDROID_VR InnerTube (~150ms, no Python/Node startup)
-    let ua = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip";
-    if let Ok(client) = build_client(proxy, ua) {
-        let body = json!({
-            "context": {
-                "client": {
-                    "clientName": "ANDROID_VR",
-                    "clientVersion": "1.60.19",
-                    "hl": "ru",
-                    "gl": "US"
-                }
-            },
-            "videoId": video_id,
-            "contentCheckOk": true,
-            "racyCheckOk": true
-        });
-        if let Ok(res) = client
-            .post("https://music.youtube.com/youtubei/v1/player?prettyPrint=false")
-            .json(&body)
-            .send()
-            .await
-        {
-            if let Ok(val) = res.json::<Value>().await {
-                let mut best_url: Option<(u64, String)> = None;
-                if let Some(formats) = val
-                    .get("streamingData")
-                    .and_then(|s| s.get("adaptiveFormats"))
-                    .and_then(|f| f.as_array())
-                {
-                    for fmt in formats {
-                        let mime = fmt.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
-                        if !mime.starts_with("audio/") {
-                            continue;
-                        }
-                        if let Some(url) = fmt.get("url").and_then(|u| u.as_str()) {
-                            let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
-                            if best_url.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
-                                best_url = Some((bitrate, url.to_string()));
-                            }
-                        }
-                    }
-                }
-                if let Some((_, url)) = best_url {
-                    return Ok((url, ua.to_string()));
+pub(crate) struct InnerTubeProfile {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub ua: &'static str,
+    pub os_name: &'static str,
+    pub os_version: &'static str,
+    pub android_sdk: Option<u32>,
+}
+
+pub(crate) const INNERTUBE_CLIENTS: &[InnerTubeProfile] = &[
+    InnerTubeProfile {
+        name: "ANDROID_VR",
+        version: "1.60.19",
+        ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        os_name: "Android",
+        os_version: "12L",
+        android_sdk: Some(32),
+    },
+    InnerTubeProfile {
+        name: "IOS",
+        version: "19.45.4",
+        ua: "com.google.ios.youtube/19.45.4 (iPhone16,2; U; CPU iOS 18_1_0 like Mac OS X;)",
+        os_name: "iOS",
+        os_version: "18.1.0.22B83",
+        android_sdk: None,
+    },
+    InnerTubeProfile {
+        name: "ANDROID",
+        version: "19.44.38",
+        ua: "com.google.android.youtube/19.44.38 (Linux; U; Android 14; en_US; Pixel 8) gzip",
+        os_name: "Android",
+        os_version: "14",
+        android_sdk: Some(34),
+    },
+    InnerTubeProfile {
+        name: "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
+        version: "2.0",
+        ua: "Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) 94.0.4606.31/7.0 TV Safari/537.36",
+        os_name: "Tizen",
+        os_version: "7.0",
+        android_sdk: None,
+    },
+];
+
+pub(crate) fn extract_best_audio_url(val: &Value) -> Option<String> {
+    let mut best_url: Option<(u64, String)> = None;
+    if let Some(formats) = val
+        .get("streamingData")
+        .and_then(|s| s.get("adaptiveFormats"))
+        .and_then(|f| f.as_array())
+    {
+        for fmt in formats {
+            let mime = fmt.get("mimeType").and_then(|m| m.as_str()).unwrap_or("");
+            if !mime.starts_with("audio/") {
+                continue;
+            }
+            if let Some(url) = fmt.get("url").and_then(|u| u.as_str()) {
+                let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+                if best_url.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
+                    best_url = Some((bitrate, url.to_string()));
                 }
             }
         }
     }
-
-    // 2. Fallback: yt-dlp with node runtime for protected/ciphered streams
-    let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
-    let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
-
-    let mut cmd = tokio::process::Command::new(&ytdlp_bin);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    cmd.arg("-f")
-        .arg("bestaudio/best")
-        .arg("--print")
-        .arg("%(url)s")
-        .arg("--print")
-        .arg("%(http_headers.User-Agent)s")
-        .arg("--no-warnings")
-        .arg("--no-playlist")
-        .arg("--no-check-certificates")
-        .kill_on_drop(true);
-
-    if std::path::Path::new("/usr/bin/node").exists() {
-        cmd.arg("--js-runtimes").arg("node:/usr/bin/node");
-    }
-
-    if let Some(p) = crate::config::mpv_proxy_arg(proxy) {
-        if !p.is_empty() {
-            cmd.arg("--proxy").arg(p);
+    if best_url.is_none() {
+        if let Some(formats) = val
+            .get("streamingData")
+            .and_then(|s| s.get("formats"))
+            .and_then(|f| f.as_array())
+        {
+            for fmt in formats {
+                if let Some(url) = fmt.get("url").and_then(|u| u.as_str()) {
+                    let bitrate = fmt.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
+                    if best_url.as_ref().map(|(b, _)| bitrate > *b).unwrap_or(true) {
+                        best_url = Some((bitrate, url.to_string()));
+                    }
+                }
+            }
         }
     }
+    best_url.map(|(_, u)| u)
+}
 
-    cmd.arg(&yt_url);
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
+async fn resolve_via_innertube(
+    video_id: &str,
+    proxy: &ProxyConfig,
+    start_idx: usize,
+) -> Option<(String, String)> {
+    let endpoints = [
+        "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+    ];
+    for prof in INNERTUBE_CLIENTS.iter().skip(start_idx) {
+        let Ok(client) = build_client(proxy, prof.ua) else {
+            continue;
+        };
+        let mut client_obj = json!({
+            "clientName": prof.name,
+            "clientVersion": prof.version,
+            "osName": prof.os_name,
+            "osVersion": prof.os_version,
+            "hl": "ru",
+            "gl": "US"
+        });
+        if let Some(sdk) = prof.android_sdk {
+            client_obj["androidSdkVersion"] = json!(sdk);
+        }
+        let mut context = json!({ "client": client_obj });
+        if prof.name == "TVHTML5_SIMPLY_EMBEDDED_PLAYER" {
+            context["thirdParty"] = json!({ "embedUrl": "https://music.youtube.com/" });
+        }
+        let body = json!({
+            "context": context,
+            "videoId": video_id,
+            "contentCheckOk": true,
+            "racyCheckOk": true
+        });
+        for endpoint in endpoints {
+            let Ok(res) = client.post(endpoint).json(&body).send().await else {
+                continue;
+            };
+            let Ok(val) = res.json::<Value>().await else {
+                continue;
+            };
+            if let Some(url) = extract_best_audio_url(&val) {
+                return Some((url, prof.ua.to_string()));
+            }
+        }
+    }
+    None
+}
 
-    if let Ok(Ok(out)) = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await {
-        if out.status.success() {
-            let stdout = String::from_utf8_lossy(&out.stdout);
-            let mut lines = stdout.lines();
-            if let Some(stream_url) = lines.find(|l| l.starts_with("http")) {
-                let ua = lines
-                    .next()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && *s != "NA")
-                    .unwrap_or(YT_UA)
-                    .to_string();
-                return Ok((stream_url.trim().to_string(), ua));
+pub async fn resolve_stream_url(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<(String, String)> {
+    // 1. Multi-client InnerTube resolution (works natively on both Android & Desktop)
+    if let Some(hit) = resolve_via_innertube(video_id, proxy, 0).await {
+        return Ok(hit);
+    }
+
+    // 2. Desktop fallback: yt-dlp with node runtime for ciphered streams
+    #[cfg(not(target_os = "android"))]
+    {
+        let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
+        let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
+
+        let mut cmd = tokio::process::Command::new(&ytdlp_bin);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+        cmd.arg("-f")
+            .arg("bestaudio/best")
+            .arg("--print")
+            .arg("%(url)s")
+            .arg("--print")
+            .arg("%(http_headers.User-Agent)s")
+            .arg("--no-warnings")
+            .arg("--no-playlist")
+            .arg("--no-check-certificates")
+            .kill_on_drop(true);
+
+        if std::path::Path::new("/usr/bin/node").exists() {
+            cmd.arg("--js-runtimes").arg("node:/usr/bin/node");
+        }
+
+        if let Some(p) = crate::config::mpv_proxy_arg(proxy) {
+            if !p.is_empty() {
+                cmd.arg("--proxy").arg(p);
+            }
+        }
+
+        cmd.arg(&yt_url);
+        #[cfg(windows)]
+        cmd.creation_flags(0x08000000);
+
+        if let Ok(Ok(out)) =
+            tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output()).await
+        {
+            if out.status.success() {
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let mut lines = stdout.lines();
+                if let Some(stream_url) = lines.find(|l| l.starts_with("http")) {
+                    let ua = lines
+                        .next()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != "NA")
+                        .unwrap_or(YT_UA)
+                        .to_string();
+                    return Ok((stream_url.trim().to_string(), ua));
+                }
             }
         }
     }
@@ -1067,4 +1160,49 @@ pub async fn resolve_stream_url(
     }
 
     anyhow::bail!("Не удалось получить аудиопоток YouTube Music (проверьте прокси)")
+}
+
+pub async fn resolve_stream_url_fallback(
+    video_id: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<(String, String)> {
+    if let Some(hit) = resolve_via_innertube(video_id, proxy, 1).await {
+        return Ok(hit);
+    }
+    if let Ok(fb) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await {
+        return Ok(fb);
+    }
+    anyhow::bail!("Резервные источники не вернули аудиопоток YouTube Music")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_best_audio_url_prefers_highest_bitrate() {
+        let val = serde_json::json!({
+            "streamingData": {
+                "adaptiveFormats": [
+                    { "mimeType": "video/mp4; codecs=\"avc1\"", "bitrate": 1200000, "url": "https://example.com/v.mp4" },
+                    { "mimeType": "audio/mp4; codecs=\"mp4a\"", "bitrate": 128000, "url": "https://example.com/a128.m4a" },
+                    { "mimeType": "audio/webm; codecs=\"opus\"", "bitrate": 160000, "url": "https://example.com/a160.webm" }
+                ]
+            }
+        });
+        assert_eq!(
+            extract_best_audio_url(&val).as_deref(),
+            Some("https://example.com/a160.webm")
+        );
+    }
+
+    #[test]
+    fn innertube_clients_order_and_fallback_skip() {
+        assert_eq!(INNERTUBE_CLIENTS[0].name, "ANDROID_VR");
+        let names: Vec<&str> = INNERTUBE_CLIENTS.iter().map(|c| c.name).collect();
+        assert!(names.contains(&"IOS"));
+        assert!(names.contains(&"ANDROID"));
+        assert!(names.contains(&"TVHTML5_SIMPLY_EMBEDDED_PLAYER"));
+        assert!(INNERTUBE_CLIENTS[1..].len() >= 3);
+    }
 }
