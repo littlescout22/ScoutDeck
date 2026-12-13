@@ -177,8 +177,8 @@
   html.is-android[data-theme] {
     --bg-base: #0b0d12 !important;
     --panel-bg: #141822 !important;
-    --card-bg: #141822 !important;
-    --card-hover: #1c2230 !important;
+    --card-bg: #171c28 !important;
+    --card-hover: #202738 !important;
     --border: rgba(255, 255, 255, 0.08) !important;
     --specular: rgba(255, 255, 255, 0.14) !important;
     --text: #f4f6fb !important;
@@ -198,26 +198,26 @@
   }
 
   html.is-android[data-theme="cyber-deck"] {
-    --bg-base: #050814 !important;
-    --panel-bg: #0d152b !important;
-    --card-bg: #111c38 !important;
-    --card-hover: #19294d !important;
-    --border: rgba(0, 240, 255, 0.28) !important;
+    --bg-base: #0a1020 !important;
+    --panel-bg: #121c36 !important;
+    --card-bg: #162242 !important;
+    --card-hover: #1e2e58 !important;
+    --border: rgba(56, 189, 248, 0.28) !important;
   }
 
   html.is-android[data-theme="retro"] {
-    --bg-base: #051109 !important;
-    --panel-bg: #0c2114 !important;
-    --card-bg: #112b1b !important;
-    --card-hover: #183b25 !important;
-    --border: rgba(56, 229, 140, 0.28) !important;
+    --bg-base: #07160f !important;
+    --panel-bg: #0f261b !important;
+    --card-bg: #133022 !important;
+    --card-hover: #1a402e !important;
+    --border: rgba(52, 211, 153, 0.28) !important;
   }
 
   html.is-android[data-theme="minimal-zen"] {
-    --bg-base: #0a0a0c !important;
-    --panel-bg: #151519 !important;
-    --card-bg: #1b1b21 !important;
-    --card-hover: #25252d !important;
+    --bg-base: #141418 !important;
+    --panel-bg: #1e1e24 !important;
+    --card-bg: #24242b !important;
+    --card-hover: #2e2e37 !important;
     --border: rgba(255, 255, 255, 0.14) !important;
   }
 
@@ -772,7 +772,7 @@
     border-radius: 0 !important;
     border: none !important;
     clip-path: none !important;
-    background: linear-gradient(180deg, var(--panel-bg, #141822) 0%, var(--bg-base, #0b0d12) 62%) !important;
+    background: linear-gradient(180deg, var(--accent-soft, rgba(245, 185, 66, 0.12)) 0%, var(--panel-bg, #141822) 26%, var(--bg-base, #0b0d12) 72%) !important;
     display: flex !important;
     flex-direction: column !important;
     align-items: stretch !important;
@@ -1076,40 +1076,23 @@
     display: none !important;
   }
 
-  /* Smooth GPU-Only Mobile Animations & Tactile Feedback */
-  @keyframes mobileViewIn {
-    from {
-      opacity: 0;
-      transform: translateY(6px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes mobileSheetUp {
-    from {
-      opacity: 0;
-      transform: translateY(22px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
+  /* Smooth GPU-Only Mobile Transitions (Zero Flicker) */
+  @keyframes mobileViewFade {
+    from { opacity: 0.72; }
+    to { opacity: 1; }
   }
 
   html.is-android[data-theme] .content-scroll.view-entering {
-    animation: mobileViewIn 0.2s cubic-bezier(0.22, 1, 0.36, 1) both;
+    animation: mobileViewFade 0.16s ease-out both;
   }
 
   html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck {
-    transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+    transition: transform 0.26s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
     will-change: transform;
   }
 
-  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded:not(.gesturing) {
-    animation: mobileSheetUp 0.24s cubic-bezier(0.22, 1, 0.36, 1) both;
+  html.is-android[data-theme] body:not(.mini-mode) .vinyl-deck.mobile-expanded {
+    animation: none !important;
   }
 
   html.is-android[data-theme] .track-action-sheet:not(.hidden),

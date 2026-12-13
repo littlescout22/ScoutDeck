@@ -1615,14 +1615,23 @@ async function renderSettings() {
   if (ytMode !== 'warp' && ytMode !== 'custom') ytMode = 'direct';
   let vkMode = appConfig.proxies.vk.mode || 'direct';
 
-  const accents = [
-    ['#f5b942', 'Янтарное золото'],
-    ['#FCEE0A', 'Самурай (Кислотно-жёлтый)'],
-    ['#00f0ff', 'Кибер-циан'],
-    ['#ff3b5c', 'Нео-кримсон'],
-    ['#34d399', 'Матрица'],
-    ['#a78bfa', 'Синтвейв']
-  ];
+  const accents = isAndroidEnv
+    ? [
+        ['#f5b942', 'Янтарное золото'],
+        ['#38bdf8', 'Электрик циан'],
+        ['#34d399', 'Изумруд'],
+        ['#ff3b5c', 'Нео-кримсон'],
+        ['#a78bfa', 'Синтвейв'],
+        ['#e4e4e7', 'Платина']
+      ]
+    : [
+        ['#f5b942', 'Янтарное золото'],
+        ['#FCEE0A', 'Самурай (Кислотно-жёлтый)'],
+        ['#00f0ff', 'Кибер-циан'],
+        ['#ff3b5c', 'Нео-кримсон'],
+        ['#34d399', 'Матрица'],
+        ['#a78bfa', 'Синтвейв']
+      ];
 
   const desktopAppearanceHtml = isAndroidEnv
     ? `
@@ -1951,6 +1960,20 @@ async function renderSettings() {
   document.querySelectorAll('#theme-seg .seg-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
       selectedTheme = btn.dataset.theme;
+      if (isAndroidEnv) {
+        const themeDefaultAccent = {
+          'obsidian': '#f5b942',
+          'cyber-deck': '#38bdf8',
+          'retro': '#34d399',
+          'minimal-zen': '#e4e4e7'
+        };
+        if (themeDefaultAccent[selectedTheme]) {
+          selectedAccent = themeDefaultAccent[selectedTheme];
+          document.querySelectorAll('#accent-swatches .accent-dot').forEach((d) => {
+            d.style.borderColor = d.dataset.col?.toLowerCase() === selectedAccent ? '#fff' : 'transparent';
+          });
+        }
+      }
       document.querySelectorAll('#theme-seg .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
       await persistSettingsNow();
     });
@@ -3394,7 +3417,27 @@ function initMobileGestures() {
   let dy = 0;
   let tracking = false;
   let axis = null;
+  let rafId = 0;
   const stageEl = vinylDeck.querySelector('.deck-stage');
+
+  const applyFrame = () => {
+    rafId = 0;
+    if (!tracking) return;
+    const expanded = vinylDeck.classList.contains('mobile-expanded');
+    if (axis === 'y') {
+      if (expanded && dy > 0) {
+        const damped = Math.min(dy * 0.85, 340);
+        vinylDeck.style.transform = `translate3d(0, ${damped}px, 0)`;
+      } else if (!expanded && dy < 0) {
+        const damped = Math.max(dy * 0.5, -72);
+        vinylDeck.style.transform = `translate3d(0, ${damped}px, 0)`;
+      }
+    } else if (axis === 'x' && expanded && stageEl) {
+      const clamped = Math.max(-110, Math.min(110, dx * 0.72));
+      stageEl.style.transform = `translate3d(${clamped}px, 0, 0)`;
+      stageEl.style.opacity = String(Math.max(0.45, 1 - Math.abs(clamped) / 170));
+    }
+  };
 
   vinylDeck.addEventListener('touchstart', (e) => {
     if (e.touches.length !== 1) return;
@@ -3405,7 +3448,6 @@ function initMobileGestures() {
     dy = 0;
     axis = null;
     tracking = true;
-    vinylDeck.classList.add('gesturing');
     vinylDeck.style.transition = 'none';
     if (stageEl) stageEl.style.transition = 'none';
   }, { passive: true });
@@ -3417,30 +3459,40 @@ function initMobileGestures() {
     if (!axis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
       axis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x';
     }
-    const expanded = vinylDeck.classList.contains('mobile-expanded');
-    if (axis === 'y') {
-      if (expanded && dy > 0) {
-        const damped = Math.min(dy * 0.9, 360);
-        vinylDeck.style.transform = `translate3d(0, ${damped}px, 0)`;
-      } else if (!expanded && dy < 0) {
-        const damped = Math.max(dy * 0.55, -84);
-        vinylDeck.style.transform = `translate3d(0, ${damped}px, 0)`;
-      }
-    } else if (axis === 'x' && expanded && stageEl) {
-      const clamped = Math.max(-130, Math.min(130, dx * 0.8));
-      stageEl.style.transform = `translate3d(${clamped}px, 0, 0) scale(${1 - Math.abs(clamped) / 900})`;
-      stageEl.style.opacity = String(Math.max(0.45, 1 - Math.abs(clamped) / 190));
-    }
+    if (!rafId) rafId = requestAnimationFrame(applyFrame);
   }, { passive: true });
 
   const finishGesture = () => {
     if (!tracking) return;
     tracking = false;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
     const expanded = vinylDeck.classList.contains('mobile-expanded');
-    vinylDeck.style.transition = 'transform 0.26s cubic-bezier(0.22, 1, 0.36, 1)';
+    vinylDeck.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1)';
     vinylDeck.style.transform = '';
+
+    if (axis === 'x' && expanded && stageEl && Math.abs(dx) > 64) {
+      const dir = dx < 0 ? -1 : 1;
+      stageEl.style.transition = 'transform 0.14s ease-out, opacity 0.14s ease-out';
+      stageEl.style.transform = `translate3d(${dir * 48}px, 0, 0)`;
+      stageEl.style.opacity = '0';
+      if (dir < 0) btnNext?.click();
+      else btnPrev?.click();
+      setTimeout(() => {
+        stageEl.style.transition = 'none';
+        stageEl.style.transform = `translate3d(${-dir * 32}px, 0, 0)`;
+        void stageEl.offsetWidth;
+        stageEl.style.transition = 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
+        stageEl.style.transform = '';
+        stageEl.style.opacity = '';
+      }, 145);
+      return;
+    }
+
     if (stageEl) {
-      stageEl.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
+      stageEl.style.transition = 'transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease';
       stageEl.style.transform = '';
       stageEl.style.opacity = '';
     }
@@ -3450,11 +3502,7 @@ function initMobileGestures() {
       } else if (expanded && dy > 82) {
         toggleMobileDeck(false);
       }
-    } else if (axis === 'x' && expanded) {
-      if (dx < -64) btnNext?.click();
-      else if (dx > 64) btnPrev?.click();
     }
-    setTimeout(() => vinylDeck.classList.remove('gesturing'), 280);
   };
 
   vinylDeck.addEventListener('touchend', finishGesture, { passive: true });
