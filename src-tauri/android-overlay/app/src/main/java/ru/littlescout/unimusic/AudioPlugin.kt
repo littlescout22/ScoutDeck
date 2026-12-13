@@ -212,6 +212,10 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
         if (act != null) {
             res.put("pendingAction", act)
         }
+        val err = AudioBridge.consumeError()
+        if (err != null) {
+            res.put("error", err)
+        }
         invoke.resolve(res)
     }
 

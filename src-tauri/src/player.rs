@@ -73,6 +73,8 @@ pub enum PlayerEvent {
     Paused(bool),
     Buffering(bool),
     TrackEnded,
+    #[allow(dead_code)]
+    Error(String),
 }
 
 #[cfg(not(target_os = "android"))]
@@ -323,7 +325,7 @@ impl Drop for MpvEngine {
     }
 }
 
-#[cfg(target_os = "android")]
+#[cfg(any(target_os = "android", test))]
 #[derive(serde::Deserialize, Default)]
 #[serde(default)]
 struct AndroidPlayerState {
@@ -334,6 +336,7 @@ struct AndroidPlayerState {
     ended: bool,
     #[serde(rename = "pendingAction")]
     pending_action: Option<String>,
+    error: Option<String>,
 }
 
 #[cfg(target_os = "android")]
@@ -419,6 +422,9 @@ impl MpvEngine {
                             } else if !st.ended {
                                 was_ended = false;
                             }
+                            if let Some(err) = st.error.filter(|s| !s.is_empty()) {
+                                let _ = event_tx.send(PlayerEvent::Error(err));
+                            }
                             if let Some(act) = st.pending_action.as_deref() {
                                 use crate::mpris::MprisCommand;
                                 match act {
@@ -485,5 +491,33 @@ pub fn pick_prev_index(snapshot: &PlayerSnapshot) -> Option<usize> {
         Some(snapshot.queue.len() - 1)
     } else {
         Some(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn android_player_state_deserializes_error_field() {
+        let with_err: AndroidPlayerState = serde_json::from_value(serde_json::json!({
+            "position": 1.5,
+            "duration": 180.0,
+            "paused": false,
+            "buffering": false,
+            "ended": false,
+            "error": "ERROR_CODE_IO_BAD_HTTP_STATUS: 403"
+        }))
+        .unwrap();
+        assert_eq!(
+            with_err.error.as_deref(),
+            Some("ERROR_CODE_IO_BAD_HTTP_STATUS: 403")
+        );
+
+        let no_err: AndroidPlayerState = serde_json::from_value(serde_json::json!({
+            "position": 2.0
+        }))
+        .unwrap();
+        assert_eq!(no_err.error, None);
     }
 }

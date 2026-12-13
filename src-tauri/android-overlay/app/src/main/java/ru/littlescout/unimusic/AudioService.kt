@@ -16,6 +16,7 @@ import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
@@ -41,6 +42,7 @@ object AudioBridge {
     @Volatile var isBuffering: Boolean = false
     @Volatile var isEnded: Boolean = false
     @Volatile var pendingAction: String? = null
+    @Volatile var lastError: String? = null
 
     @Volatile var currentTitle: String = "ScoutDeck"
     @Volatile var currentArtist: String = ""
@@ -51,6 +53,12 @@ object AudioBridge {
         val act = pendingAction
         pendingAction = null
         return act
+    }
+
+    fun consumeError(): String? {
+        val err = lastError
+        lastError = null
+        return err
     }
 }
 
@@ -109,6 +117,13 @@ class AudioService : MediaSessionService() {
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 AudioBridge.isPaused = !isPlaying && !exo.playWhenReady
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                val msg = error.message ?: "Stream playback error"
+                AudioBridge.lastError = "${error.errorCodeName}: $msg"
+                AudioBridge.isBuffering = false
+                AudioBridge.isPaused = true
             }
         })
 
@@ -199,6 +214,7 @@ class AudioService : MediaSessionService() {
     @OptIn(UnstableApi::class)
     fun loadTrack(url: String, proxyUrl: String?, userAgent: String?) {
         val exo = player ?: return
+        AudioBridge.lastError = null
         AudioBridge.isEnded = false
         AudioBridge.positionSec = 0.0
         AudioBridge.durationSec = 0.0
