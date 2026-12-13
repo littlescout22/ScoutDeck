@@ -1059,8 +1059,16 @@ async fn resolve_via_innertube(
     };
     let mut proxy_candidates: Vec<(&ProxyConfig, bool)> = Vec::with_capacity(2);
     if proxy.mode == crate::models::ProxyMode::Warp {
-        proxy_candidates.push((&direct_cfg, true));
-        proxy_candidates.push((proxy, false));
+        #[cfg(target_os = "android")]
+        {
+            proxy_candidates.push((&direct_cfg, true));
+            proxy_candidates.push((proxy, false));
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            proxy_candidates.push((proxy, false));
+            proxy_candidates.push((&direct_cfg, true));
+        }
     } else {
         proxy_candidates.push((proxy, proxy.mode == crate::models::ProxyMode::Direct));
     }
@@ -1167,10 +1175,10 @@ async fn resolve_via_ytdlp(
     let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
     let mut proxy_attempts: Vec<Option<String>> = Vec::new();
     if proxy.mode == crate::models::ProxyMode::Warp {
-        proxy_attempts.push(None);
         if let Some(p) = crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()) {
             proxy_attempts.push(Some(p));
         }
+        proxy_attempts.push(None);
     } else {
         proxy_attempts.push(crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()));
     }
