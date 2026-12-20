@@ -87,6 +87,20 @@ fn parse_semver(raw: &str) -> (u64, u64, u64) {
     (major, minor, patch)
 }
 
+fn validate_binary_payload(bytes: &[u8], is_windows: bool) -> anyhow::Result<()> {
+    if bytes.len() < 4096 {
+        anyhow::bail!("Скачанный файл слишком мал ({} байт)", bytes.len());
+    }
+    if is_windows {
+        if !bytes.starts_with(b"MZ") {
+            anyhow::bail!("Повреждённый Windows бинарник (нет PE/MZ заголовка)");
+        }
+    } else if !bytes.starts_with(b"\x7fELF") {
+        anyhow::bail!("Повреждённый Linux бинарник (нет ELF заголовка)");
+    }
+    Ok(())
+}
+
 fn pick_asset(assets: &[GithubAsset]) -> (Option<GithubAsset>, bool) {
     if cfg!(windows) {
         // Prefer standalone portable .exe or .zip over NSIS -setup.exe for direct self-replace
@@ -303,6 +317,11 @@ pub async fn download_and_install_update(
             bytes
         };
 
+        validate_binary_payload(&new_exe_bytes, true).map_err(|e| {
+            log_ota(&format!("Windows payload validation failed: {e}"));
+            e
+        })?;
+
         let old_exe = cur_exe.with_extension("exe.old");
         if old_exe.exists() {
             if let Err(e) = std::fs::remove_file(&old_exe) {
@@ -365,6 +384,11 @@ pub async fn download_and_install_update(
             bytes
         };
 
+        validate_binary_payload(&payload_bytes, false).map_err(|e| {
+            log_ota(&format!("Linux payload validation failed: {e}"));
+            e
+        })?;
+
         let tmp_path = target.with_extension("update.new");
         let write_res = tokio::fs::write(&tmp_path, &payload_bytes).await;
         if let Err(e) = write_res {
@@ -374,7 +398,7 @@ pub async fn download_and_install_update(
                 e.kind()
             ));
             if e.kind() == std::io::ErrorKind::PermissionDenied {
-                // System-wide install (e.g. /usr/bin/scoutdeck): stage in ~/.local/bin/scoutdeck and relaunch
+                // System-wide install (e.g. /usr/bin/scoutdeck): stage atomically in ~/.local/bin/scoutdeck and relaunch
                 if let Some(home) = dirs::home_dir() {
                     let local_bin_dir = home.join(".local/bin");
                     let _ = std::fs::create_dir_all(&local_bin_dir);
@@ -383,10 +407,12 @@ pub async fn download_and_install_update(
                         .and_then(|s| s.to_str())
                         .unwrap_or("scoutdeck");
                     let user_target = local_bin_dir.join(bin_name);
-                    tokio::fs::write(&user_target, &payload_bytes).await?;
-                    let mut perms = std::fs::metadata(&user_target)?.permissions();
+                    let user_tmp = local_bin_dir.join(format!("{bin_name}.update.new"));
+                    tokio::fs::write(&user_tmp, &payload_bytes).await?;
+                    let mut perms = std::fs::metadata(&user_tmp)?.permissions();
                     perms.set_mode(0o755);
-                    std::fs::set_permissions(&user_target, perms)?;
+                    std::fs::set_permissions(&user_tmp, perms)?;
+                    std::fs::rename(&user_tmp, &user_target)?;
                     log_ota(&format!(
                         "Staged user-local update at {} due to PermissionDenied on {}",
                         user_target.display(),
@@ -530,5 +556,20 @@ mod tests {
         assert!(parse_semver("v2.0.6") > parse_semver("2.0.5"));
         assert!(parse_semver("2.1.0") > parse_semver("2.0.9"));
         assert!(parse_semver("2.0.6") == parse_semver("v2.0.6"));
+    }
+
+    #[test]
+    fn test_validate_binary_payload() {
+        let mut fake_elf = b"\x7fELF".to_vec();
+        fake_elf.resize(5000, 0);
+        assert!(validate_binary_payload(&fake_elf, false).is_ok());
+        assert!(validate_binary_payload(&fake_elf, true).is_err());
+
+        let mut fake_pe = b"MZ".to_vec();
+        fake_pe.resize(5000, 0);
+        assert!(validate_binary_payload(&fake_pe, true).is_ok());
+        assert!(validate_binary_payload(&fake_pe, false).is_err());
+
+        assert!(validate_binary_payload(b"<html>404</html>", false).is_err());
     }
 }

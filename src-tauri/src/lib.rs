@@ -6,6 +6,7 @@ mod lyrics;
 mod models;
 mod mpris;
 mod player;
+mod smart_playlists;
 mod tray;
 #[cfg(not(target_os = "android"))]
 mod updater;
@@ -17,7 +18,7 @@ mod ytmusic;
 use crate::config::{load_config, load_session, mpv_proxy_arg, save_config, save_session, LastSession};
 use crate::models::{AppConfig, PlayerSnapshot, Playlist, RepeatMode, Source, Track};
 use crate::mpris::{MprisCommand, MprisServer};
-use crate::player::{pick_next_index, pick_prev_index, MpvCmd, MpvEngine, PlayerEvent};
+use crate::player::{pick_next_index, pick_prev_index, MpvCmd, MpvEngine, PlayerEvent, ShuffleState};
 use crate::tray::{TrayHandle, TrayState};
 use serde::Serialize;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -39,6 +40,8 @@ struct AppState {
     caching_in_progress: Arc<Mutex<std::collections::HashSet<String>>>,
     download_queue: Arc<Mutex<Vec<DownloadItem>>>,
     download_notify: Arc<tokio::sync::Notify>,
+    shuffle_state: Arc<Mutex<ShuffleState>>,
+    user_paused: AtomicBool,
     has_loaded: AtomicBool,
     play_generation: AtomicU64,
     resolving_generation: AtomicU64,
@@ -242,6 +245,11 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
         snap.current_track = Some(snap.queue[index].clone());
         snap.queue[index].clone()
     };
+    state.user_paused.store(false, Ordering::SeqCst);
+    {
+        let mut sh = state.shuffle_state.lock().await;
+        sh.record_played(&track.id);
+    }
     emit_snapshot(state).await;
 
     let cfg = state.config.read().await.clone();
@@ -277,7 +285,7 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                     let cached = {
                         let cache = state.stream_cache.read().await;
                         cache.get(&track.id).and_then(|(u, ua, px, ts)| {
-                            if ts.elapsed().as_secs() < 1500 {
+                            if ts.elapsed().as_secs() < 600 {
                                 Some((u.clone(), ua.clone(), px.clone()))
                             } else {
                                 None
@@ -453,8 +461,14 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
     // Pre-fetch next 2 YouTube tracks in background for instant transitions
     let next_yt_ids: Vec<String> = {
         let snap = state.snapshot.read().await;
+        let sh = state.shuffle_state.lock().await;
+        let first_opt = if snap.shuffle {
+            sh.peek_next(&snap.queue, snap.queue_index.unwrap_or(0), snap.repeat)
+        } else {
+            pick_next_index(&snap)
+        };
         let mut ids = Vec::new();
-        if let Some(first) = pick_next_index(&snap) {
+        if let Some(first) = first_opt {
             for offset in [0usize, 1usize] {
                 let idx = (first + offset) % snap.queue.len().max(1);
                 if let Some(t) = snap.queue.get(idx) {
@@ -490,7 +504,13 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
     // Pre-download the immediate next YouTube track to Opus only when auto-caching is enabled
     let next_yt_track: Option<Track> = if cfg.cache_tracks {
         let snap = state.snapshot.read().await;
-        pick_next_index(&snap)
+        let sh = state.shuffle_state.lock().await;
+        let next_idx = if snap.shuffle {
+            sh.peek_next(&snap.queue, snap.queue_index.unwrap_or(0), snap.repeat)
+        } else {
+            pick_next_index(&snap)
+        };
+        next_idx
             .and_then(|idx| snap.queue.get(idx).cloned())
             .filter(|t| {
                 t.source == Source::Yt
@@ -846,7 +866,7 @@ async fn remove_from_queue(index: usize, state: State<'_, Arc<AppState>>) -> Res
 
 #[tauri::command]
 async fn clear_queue(keep_current: bool, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    {
+    let (new_queue, cur_id) = {
         let mut snap = state.snapshot.write().await;
         if keep_current {
             if let Some(cur_idx) = snap.queue_index {
@@ -865,7 +885,16 @@ async fn clear_queue(keep_current: bool, state: State<'_, Arc<AppState>>) -> Res
             snap.queue.clear();
             snap.queue_index = None;
         }
-    }
+        (
+            snap.queue.clone(),
+            snap.current_track.as_ref().map(|t| t.id.clone()),
+        )
+    };
+    state
+        .shuffle_state
+        .lock()
+        .await
+        .reset_with_current(&new_queue, cur_id.as_deref());
     emit_snapshot(&state).await;
     Ok(())
 }
@@ -1235,6 +1264,14 @@ async fn play_queue(
     playlist: Option<Playlist>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    if tracks.is_empty() || start_index >= tracks.len() {
+        return Err("Индекс вне очереди".into());
+    }
+    let start_id = tracks.get(start_index).map(|t| t.id.clone());
+    {
+        let mut sh = state.shuffle_state.lock().await;
+        sh.reset_with_current(&tracks, start_id.as_deref());
+    }
     {
         let mut snap = state.snapshot.write().await;
         snap.queue = tracks;
@@ -1262,6 +1299,7 @@ async fn toggle_play(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         snap.is_playing = !snap.is_playing;
         snap.is_playing
     };
+    state.user_paused.store(!is_playing, Ordering::SeqCst);
     state.mpv.send(MpvCmd::SetPause(!is_playing));
     emit_snapshot(&state).await;
     Ok(())
@@ -1272,7 +1310,13 @@ async fn advance_or_auto_wave(state: &Arc<AppState>, stop_on_empty: bool) -> Res
         let snap = state.snapshot.read().await;
         let ids: std::collections::HashSet<String> =
             snap.queue.iter().map(|t| t.id.clone()).collect();
-        (pick_next_index(&snap), snap.current_track.clone(), ids)
+        let next = if snap.shuffle {
+            let mut sh = state.shuffle_state.lock().await;
+            sh.pick_next(&snap.queue, snap.queue_index.unwrap_or(0), snap.repeat)
+        } else {
+            pick_next_index(&snap)
+        };
+        (next, snap.current_track.clone(), ids)
     };
     if let Some(idx) = next_idx {
         return play_track_at_index(state, idx).await;
@@ -1355,11 +1399,22 @@ async fn prev_track(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     let pos = state.snapshot.read().await.position;
     if pos > 4.0 {
         state.mpv.send(MpvCmd::Seek(0.0));
+        {
+            let mut snap = state.snapshot.write().await;
+            snap.position = 0.0;
+        }
+        emit_snapshot(&state).await;
         return Ok(());
     }
     let prev_idx = {
         let snap = state.snapshot.read().await;
-        pick_prev_index(&snap)
+        if snap.shuffle {
+            let mut sh = state.shuffle_state.lock().await;
+            sh.pick_prev(&snap.queue, snap.queue_index.unwrap_or(0))
+                .or_else(|| pick_prev_index(&snap))
+        } else {
+            pick_prev_index(&snap)
+        }
     };
     if let Some(idx) = prev_idx {
         play_track_at_index(&state, idx).await?;
@@ -1420,9 +1475,21 @@ async fn set_volume(volume: f64, state: State<'_, Arc<AppState>>) -> Result<(), 
 
 #[tauri::command]
 async fn toggle_shuffle(state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    {
+    let (enabled, queue, cur_id) = {
         let mut snap = state.snapshot.write().await;
         snap.shuffle = !snap.shuffle;
+        (
+            snap.shuffle,
+            snap.queue.clone(),
+            snap.current_track.as_ref().map(|t| t.id.clone()),
+        )
+    };
+    if enabled {
+        let mut sh = state.shuffle_state.lock().await;
+        if let Some(cid) = cur_id.as_deref() {
+            sh.record_played(cid);
+        }
+        sh.rebuild_upcoming(&queue, cur_id.as_deref());
     }
     emit_snapshot(&state).await;
     Ok(())
@@ -1580,19 +1647,25 @@ async fn search_all(
     let want_vk = (mode == "all" || mode == "vk") && cfg.vk_token.is_some();
     let want_yt = mode == "all" || mode == "yt";
 
-    let vk_res = if want_vk {
-        vkmusic::search(cfg.vk_token.as_deref().unwrap(), q, 25, &cfg.proxies.vk)
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+    let vk_fut = async {
+        if want_vk {
+            vkmusic::search(cfg.vk_token.as_deref().unwrap(), q, 25, &cfg.proxies.vk)
+                .await
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     };
 
-    let yt_res = if want_yt {
-        ytmusic::search(q, &cfg.proxies.yt).await.unwrap_or_default()
-    } else {
-        Vec::new()
+    let yt_fut = async {
+        if want_yt {
+            ytmusic::search(q, &cfg.proxies.yt).await.unwrap_or_default()
+        } else {
+            Vec::new()
+        }
     };
+
+    let (vk_res, yt_res) = tokio::join!(vk_fut, yt_fut);
 
     if mode == "vk" {
         return Ok(vk_res);
@@ -1711,17 +1784,79 @@ async fn get_playlist_tracks_unified(
 
 #[tauri::command]
 async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bool, String> {
-    if track.source != Source::Vk {
-        return Err("Лайки пока поддерживаются для VK Музыки".into());
-    }
     let cfg = state.config.read().await.clone();
-    let token = cfg
-        .vk_token
-        .as_deref()
-        .ok_or_else(|| "Не выполнен вход в VK".to_string())?;
-    let new_liked = vkmusic::toggle_like(token, &track.id, track.liked, &cfg.proxies.vk)
-        .await
-        .map_err(|e| e.to_string())?;
+    let new_liked = match track.source {
+        Source::Vk => {
+            let token = cfg
+                .vk_token
+                .as_deref()
+                .ok_or_else(|| "Не выполнен вход в VK".to_string())?;
+            vkmusic::toggle_like(token, &track.id, track.liked, &cfg.proxies.vk)
+                .await
+                .map_err(|e| e.to_string())?
+        }
+        Source::Yt => {
+            let liked_now = smart_playlists::toggle_local_yt_liked(track.clone())
+                .map_err(|e| e.to_string())?;
+            // Best-effort sync to remote "ScoutDeck Saved" YouTube playlist when logged in
+            if liked_now {
+                if let (Some(cookie), Some(sapisid)) = (
+                    cfg.yt_cookie.clone().filter(|s| !s.trim().is_empty()),
+                    cfg.yt_sapisid.clone().filter(|s| !s.trim().is_empty()),
+                ) {
+                    let st_sync = state.inner().clone();
+                    let vid = track.id.clone();
+                    let proxy = cfg.proxies.yt.clone();
+                    let saved_id_opt = cfg.saved_yt_playlist_id.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let pl_id = if let Some(id) = saved_id_opt.filter(|s| !s.trim().is_empty()) {
+                            id
+                        } else if let Ok(pls) = ytmusic::get_library_playlists(&cookie, &sapisid, &proxy).await {
+                            if let Some(found) = pls.iter().find(|p| p.title.eq_ignore_ascii_case("ScoutDeck Saved")) {
+                                let id = found.id.clone();
+                                let mut w = st_sync.config.write().await;
+                                w.saved_yt_playlist_id = Some(id.clone());
+                                let _ = save_config(&w);
+                                id
+                            } else if let Ok(id) = ytmusic::create_playlist(
+                                "ScoutDeck Saved",
+                                "Треки, сохранённые из ScoutDeck (VK & YouTube)",
+                                &cookie,
+                                &sapisid,
+                                &proxy,
+                            )
+                            .await
+                            {
+                                let mut w = st_sync.config.write().await;
+                                w.saved_yt_playlist_id = Some(id.clone());
+                                let _ = save_config(&w);
+                                id
+                            } else {
+                                return;
+                            }
+                        } else if let Ok(id) = ytmusic::create_playlist(
+                            "ScoutDeck Saved",
+                            "Треки, сохранённые из ScoutDeck (VK & YouTube)",
+                            &cookie,
+                            &sapisid,
+                            &proxy,
+                        )
+                        .await
+                        {
+                            let mut w = st_sync.config.write().await;
+                            w.saved_yt_playlist_id = Some(id.clone());
+                            let _ = save_config(&w);
+                            id
+                        } else {
+                            return;
+                        };
+                        let _ = ytmusic::add_to_playlist(&pl_id, &vid, &cookie, &sapisid, &proxy).await;
+                    });
+                }
+            }
+            liked_now
+        }
+    };
 
     {
         let mut snap = state.snapshot.write().await;
@@ -1738,6 +1873,105 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
     }
     emit_snapshot(&state).await;
     Ok(new_liked)
+}
+
+#[tauri::command]
+async fn get_local_playlists() -> Result<Vec<smart_playlists::LocalPlaylist>, String> {
+    Ok(smart_playlists::load_local_playlists())
+}
+
+#[tauri::command]
+async fn create_local_playlist(
+    title: String,
+    description: Option<String>,
+    cover_url: Option<String>,
+    mood: Option<String>,
+    tracks: Option<Vec<Track>>,
+) -> Result<smart_playlists::LocalPlaylist, String> {
+    if title.trim().is_empty() {
+        return Err("Введите название плейлиста".into());
+    }
+    smart_playlists::create_local_playlist(
+        title,
+        description.unwrap_or_default(),
+        cover_url,
+        mood,
+        tracks.unwrap_or_default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn update_local_playlist_meta(
+    id: String,
+    title: Option<String>,
+    description: Option<String>,
+    cover_url: Option<String>,
+) -> Result<Option<smart_playlists::LocalPlaylist>, String> {
+    smart_playlists::update_local_playlist_meta(&id, title, description, cover_url)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn delete_local_playlist(id: String) -> Result<bool, String> {
+    smart_playlists::delete_local_playlist(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn add_track_to_local_playlist(
+    id: String,
+    track: Track,
+) -> Result<Option<smart_playlists::LocalPlaylist>, String> {
+    smart_playlists::add_track_to_local_playlist(&id, track).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn remove_track_from_local_playlist(
+    id: String,
+    track_id: String,
+) -> Result<Option<smart_playlists::LocalPlaylist>, String> {
+    smart_playlists::remove_track_from_local_playlist(&id, &track_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn get_playlist_cover_overrides() -> Result<std::collections::HashMap<String, String>, String> {
+    Ok(smart_playlists::cover_override_map())
+}
+
+#[tauri::command]
+async fn set_playlist_cover_override(playlist_id: String, cover_url: String) -> Result<(), String> {
+    smart_playlists::set_cover_override(&playlist_id, &cover_url).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn search_covers(
+    query: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<smart_playlists::CoverResult>, String> {
+    let proxy = state.config.read().await.proxies.yt.clone();
+    smart_playlists::search_covers(&query, &proxy)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn generate_smart_playlist(
+    pool: Vec<Track>,
+    mood: String,
+    limit: Option<usize>,
+    source: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<Track>, String> {
+    let recent = state.recent_tracks.read().await.clone();
+    let liked_ids = smart_playlists::local_yt_liked_ids();
+    Ok(smart_playlists::build_smart_playlist(
+        pool,
+        &recent,
+        &liked_ids,
+        mood.as_str(),
+        limit.unwrap_or(30),
+        source.as_deref().unwrap_or("all"),
+    ))
 }
 
 #[derive(serde::Serialize)]
@@ -2762,6 +2996,8 @@ pub fn run() {
                 caching_in_progress: Arc::new(Mutex::new(std::collections::HashSet::new())),
                 download_queue: Arc::new(Mutex::new(Vec::new())),
                 download_notify: Arc::new(tokio::sync::Notify::new()),
+                shuffle_state: Arc::new(Mutex::new(ShuffleState::default())),
+                user_paused: AtomicBool::new(false),
                 has_loaded: AtomicBool::new(false),
                 play_generation: AtomicU64::new(0),
                 resolving_generation: AtomicU64::new(0),
@@ -2924,6 +3160,7 @@ pub fn run() {
                             if st_ev.resolving_generation.load(Ordering::SeqCst) != 0 {
                                 continue;
                             }
+                            st_ev.user_paused.store(paused, Ordering::SeqCst);
                             {
                                 let mut s = st_ev.snapshot.write().await;
                                 s.is_playing = !paused && !s.is_buffering;
@@ -2934,12 +3171,13 @@ pub fn run() {
                             if st_ev.resolving_generation.load(Ordering::SeqCst) != 0 {
                                 continue;
                             }
+                            let is_user_paused = st_ev.user_paused.load(Ordering::SeqCst);
                             {
                                 let mut s = st_ev.snapshot.write().await;
                                 s.is_buffering = buf;
                                 if buf {
                                     s.is_playing = false;
-                                } else if s.current_track.is_some() {
+                                } else if s.current_track.is_some() && !is_user_paused {
                                     s.is_playing = true;
                                 }
                             }
@@ -2962,6 +3200,7 @@ pub fn run() {
                             if let Some(track) = cur_track {
                                 if track.source == Source::Yt && retried_gen != Some(gen_now) {
                                     retried_gen = Some(gen_now);
+                                    st_ev.resolving_generation.store(gen_now, Ordering::SeqCst);
                                     st_ev.stream_cache.write().await.remove(&track.id);
                                     {
                                         let mut s = st_ev.snapshot.write().await;
@@ -2986,9 +3225,24 @@ pub fn run() {
                                             }
                                             #[cfg(not(target_os = "android"))]
                                             {
-                                                ytmusic::resolve_stream_with_route_fallback(&tid, &yt_proxy).await
+                                                let direct_yt = crate::models::ProxyConfig {
+                                                    mode: crate::models::ProxyMode::Direct,
+                                                    url: String::new(),
+                                                };
+                                                // If proxy/WARP bridge failed to load stream in mpv (e.g. dead local bridge or VPN conflict),
+                                                // retry directly without the local proxy bridge.
+                                                match ytmusic::resolve_stream_with_route_fallback(&tid, &direct_yt).await {
+                                                    Ok((u, ua, _)) => Ok((u, ua, Some(String::new()))),
+                                                    Err(_) => ytmusic::resolve_stream_with_route_fallback(&tid, &yt_proxy).await,
+                                                }
                                             }
                                         };
+                                        let _ = st_retry.resolving_generation.compare_exchange(
+                                            gen_now,
+                                            0,
+                                            Ordering::SeqCst,
+                                            Ordering::SeqCst,
+                                        );
                                         match fb_res {
                                             Ok((u, ua, px)) => {
                                                 if st_retry.play_generation.load(Ordering::SeqCst) != gen_now {
@@ -3051,6 +3305,7 @@ pub fn run() {
                 while let Some(cmd) = mpris_rx.recv().await {
                     match cmd {
                         MprisCommand::Play => {
+                            st_cmd.user_paused.store(false, Ordering::SeqCst);
                             let mut s = st_cmd.snapshot.write().await;
                             if s.current_track.is_some() {
                                 s.is_playing = true;
@@ -3060,6 +3315,7 @@ pub fn run() {
                             emit_snapshot(&st_cmd).await;
                         }
                         MprisCommand::Pause => {
+                            st_cmd.user_paused.store(true, Ordering::SeqCst);
                             let mut s = st_cmd.snapshot.write().await;
                             s.is_playing = false;
                             st_cmd.mpv.send(MpvCmd::SetPause(true));
@@ -3071,6 +3327,7 @@ pub fn run() {
                                 let mut s = st_cmd.snapshot.write().await;
                                 if s.current_track.is_some() {
                                     s.is_playing = !s.is_playing;
+                                    st_cmd.user_paused.store(!s.is_playing, Ordering::SeqCst);
                                     Some(s.is_playing)
                                 } else {
                                     None
@@ -3294,7 +3551,17 @@ pub fn run() {
             get_saved_yt_playlist,
             save_track_to_vk,
             get_vk_selections,
-            get_yt_selections
+            get_yt_selections,
+            get_local_playlists,
+            create_local_playlist,
+            update_local_playlist_meta,
+            delete_local_playlist,
+            add_track_to_local_playlist,
+            remove_track_from_local_playlist,
+            get_playlist_cover_overrides,
+            set_playlist_cover_override,
+            search_covers,
+            generate_smart_playlist
         ])
         .build(tauri::generate_context!())
         .expect("error while building ScoutDeck")

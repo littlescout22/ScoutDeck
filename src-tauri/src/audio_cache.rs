@@ -171,7 +171,6 @@ async fn download_yt_via_ytdlp(
         .arg("--no-part")
         .arg("--no-warnings")
         .arg("--no-playlist")
-        .arg("--no-check-certificates")
         .kill_on_drop(true);
 
     if std::path::Path::new("/usr/bin/node").exists() {

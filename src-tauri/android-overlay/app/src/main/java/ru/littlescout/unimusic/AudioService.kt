@@ -1,16 +1,22 @@
 package ru.littlescout.unimusic
 
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.webkit.WebView
 import androidx.annotation.OptIn
+import androidx.core.app.NotificationCompat
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -36,6 +42,7 @@ object AudioBridge {
     val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile var service: AudioService? = null
+    @Volatile var ytWebView: WebView? = null
     @Volatile var positionSec: Double = 0.0
     @Volatile var durationSec: Double = 0.0
     @Volatile var isPaused: Boolean = true
@@ -64,15 +71,24 @@ object AudioBridge {
 }
 
 class AudioService : MediaSessionService() {
+    companion object {
+        private const val CHANNEL_ID = "scoutdeck_playback"
+        private const val NOTIFICATION_ID = 1001
+    }
+
     private var player: ExoPlayer? = null
     private var mediaSession: MediaSession? = null
     private var equalizer: Equalizer? = null
     private var loudness: LoudnessEnhancer? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var isForegroundStarted = false
     private val pollHandler = Handler(Looper.getMainLooper())
 
     private val pollRunnable = object : Runnable {
         override fun run() {
-            if (!AudioBridge.externalWebViewMode) {
+            if (AudioBridge.externalWebViewMode) {
+                keepWebViewAlive()
+            } else {
                 player?.let { p ->
                     AudioBridge.positionSec = (p.currentPosition.coerceAtLeast(0L)) / 1000.0
                     val dur = p.duration
@@ -88,11 +104,83 @@ class AudioService : MediaSessionService() {
         }
     }
 
+    private fun acquireWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == false) {
+                wakeLock?.acquire(4 * 60 * 60 * 1000L)
+            }
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+            }
+        }
+    }
+
+    fun keepWebViewAlive() {
+        AudioBridge.mainHandler.post {
+            AudioBridge.ytWebView?.let { wv ->
+                runCatching {
+                    wv.onResume()
+                    wv.resumeTimers()
+                }
+            }
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
+        val pendingIntent = if (launchIntent != null) {
+            PendingIntent.getActivity(
+                this,
+                0,
+                launchIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        } else null
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_media_play)
+            .setContentTitle(AudioBridge.currentTitle.ifBlank { "ScoutDeck" })
+            .setContentText(AudioBridge.currentArtist)
+            .setContentIntent(pendingIntent)
+            .setOngoing(!AudioBridge.isPaused)
+            .setOnlyAlertOnce(true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    fun ensureForeground() {
+        runCatching {
+            val n = buildNotification()
+            if (!isForegroundStarted) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    startForeground(NOTIFICATION_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                } else {
+                    startForeground(NOTIFICATION_ID, n)
+                }
+                isForegroundStarted = true
+            } else {
+                val mgr = getSystemService(NotificationManager::class.java)
+                mgr?.notify(NOTIFICATION_ID, n)
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
     override fun onCreate() {
         super.onCreate()
         AudioBridge.service = this
         ensureNotificationChannel()
+        val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ScoutDeck::PlaybackWakeLock")?.apply {
+            setReferenceCounted(false)
+        }
+        ensureForeground()
 
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
@@ -102,6 +190,7 @@ class AudioService : MediaSessionService() {
         val exo = ExoPlayer.Builder(this)
             .setAudioAttributes(audioAttrs, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         exo.volume = AudioBridge.currentVolume
 
@@ -116,10 +205,19 @@ class AudioService : MediaSessionService() {
                     }
                     initAudioEffects(exo.audioSessionId)
                 }
+                if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+                    if (!AudioBridge.externalWebViewMode) releaseWakeLock()
+                }
             }
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 AudioBridge.isPaused = !isPlaying && !exo.playWhenReady
+                if (isPlaying || exo.playWhenReady) {
+                    acquireWakeLock()
+                    ensureForeground()
+                } else if (!AudioBridge.externalWebViewMode) {
+                    releaseWakeLock()
+                }
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -128,6 +226,7 @@ class AudioService : MediaSessionService() {
                 AudioBridge.lastError = "${error.errorCodeName}: $msg"
                 AudioBridge.isBuffering = false
                 AudioBridge.isPaused = true
+                if (!AudioBridge.externalWebViewMode) releaseWakeLock()
             }
         })
 
@@ -179,8 +278,14 @@ class AudioService : MediaSessionService() {
         return mediaSession
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        ensureForeground()
+        return super.onStartCommand(intent, flags, startId)
+    }
+
     override fun onDestroy() {
         pollHandler.removeCallbacks(pollRunnable)
+        releaseWakeLock()
         equalizer?.release()
         loudness?.release()
         mediaSession?.release()
@@ -272,10 +377,18 @@ class AudioService : MediaSessionService() {
         exo.setMediaSource(mediaSourceFactory.createMediaSource(item))
         exo.prepare()
         exo.playWhenReady = true
+        acquireWakeLock()
+        ensureForeground()
     }
 
     fun setPaused(paused: Boolean) {
         player?.playWhenReady = !paused
+        if (!paused) {
+            acquireWakeLock()
+            ensureForeground()
+        } else if (!AudioBridge.externalWebViewMode) {
+            releaseWakeLock()
+        }
     }
 
     fun seekTo(posSec: Double) {
@@ -292,8 +405,11 @@ class AudioService : MediaSessionService() {
         AudioBridge.currentTitle = title
         AudioBridge.currentArtist = artist
         AudioBridge.currentCoverUrl = coverUrl
+        ensureForeground()
         val exo = player ?: return
+        val idx = exo.currentMediaItemIndex
         val current = exo.currentMediaItem ?: return
+        if (idx == C.INDEX_UNSET || idx < 0 || idx >= exo.mediaItemCount) return
         val meta = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
@@ -302,7 +418,7 @@ class AudioService : MediaSessionService() {
             }
             .build()
         val updated = current.buildUpon().setMediaMetadata(meta).build()
-        exo.replaceMediaItem(exo.currentMediaItemIndex, updated)
+        exo.replaceMediaItem(idx, updated)
     }
 
     fun applyEq(bands: List<Double>, normalize: Boolean) {
@@ -344,5 +460,6 @@ class AudioService : MediaSessionService() {
     fun stopPlayback() {
         player?.stop()
         AudioBridge.isPaused = true
+        if (!AudioBridge.externalWebViewMode) releaseWakeLock()
     }
 }

@@ -1,4 +1,4 @@
-use crate::models::{PlayerSnapshot, RepeatMode};
+use crate::models::{PlayerSnapshot, RepeatMode, Track};
 use serde_json::{json, Value};
 #[cfg(all(unix, not(target_os = "android")))]
 use std::path::PathBuf;
@@ -116,7 +116,7 @@ impl MpvEngine {
             .arg("--demuxer-readahead-secs=15")
             .arg("--demuxer-max-bytes=64M")
             .arg("--network-timeout=30")
-            .arg("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_at_eof=1,reconnect_delay_max=3")
+            .arg("--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=3")
             .arg(format!("--input-ipc-server={ipc_target}"))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -191,6 +191,13 @@ impl MpvEngine {
                                 let ua_val = user_agent.unwrap_or_else(|| "mpv".to_string());
                                 let c_ua = json!({"command": ["set_property", "user-agent", ua_val]}).to_string() + "\n";
                                 let _ = writer.write_all(c_ua.as_bytes()).await;
+                                let headers = if url.contains("googlevideo.com") && ua_val.starts_with("Mozilla/") {
+                                    vec!["Origin: https://music.youtube.com", "Referer: https://music.youtube.com/"]
+                                } else {
+                                    vec![]
+                                };
+                                let c_hdr = json!({"command": ["set_property", "http-header-fields", headers]}).to_string() + "\n";
+                                let _ = writer.write_all(c_hdr.as_bytes()).await;
                                 let load = json!({"command": ["loadfile", url, "replace"]}).to_string() + "\n";
                                 let _ = writer.write_all(load.as_bytes()).await;
                                 let unpause = json!({"command": ["set_property", "pause", false]}).to_string() + "\n";
@@ -250,7 +257,7 @@ impl MpvEngine {
                                                     let _ = event_tx.send(PlayerEvent::Paused(p));
                                                 }
                                             }
-                                            "core-idle" | "paused-for-cache" => {
+                                            "paused-for-cache" => {
                                                 if let Some(b) = val.get("data").and_then(|v| v.as_bool()) {
                                                     let _ = event_tx.send(PlayerEvent::Buffering(b));
                                                 }
@@ -460,6 +467,139 @@ impl MpvEngine {
     }
 }
 
+#[derive(Debug, Default)]
+pub struct ShuffleState {
+    played_history: Vec<String>,
+    upcoming_ids: Vec<String>,
+}
+
+impl ShuffleState {
+    pub fn reset_with_current(&mut self, queue: &[Track], current_id: Option<&str>) {
+        self.played_history.clear();
+        self.upcoming_ids.clear();
+        if let Some(cid) = current_id {
+            self.played_history.push(cid.to_string());
+        }
+        self.rebuild_upcoming(queue, current_id);
+    }
+
+    pub fn record_played(&mut self, track_id: &str) {
+        self.upcoming_ids.retain(|id| id != track_id);
+        if self.played_history.last().map(|s| s.as_str()) != Some(track_id) {
+            self.played_history.push(track_id.to_string());
+        }
+    }
+
+    pub fn rebuild_upcoming(&mut self, queue: &[Track], current_id: Option<&str>) {
+        use rand::seq::SliceRandom;
+        let played: std::collections::HashSet<&str> =
+            self.played_history.iter().map(|s| s.as_str()).collect();
+        let mut seen = std::collections::HashSet::new();
+        let mut pool: Vec<String> = queue
+            .iter()
+            .filter_map(|t| {
+                if current_id == Some(t.id.as_str()) || played.contains(t.id.as_str()) {
+                    None
+                } else if seen.insert(t.id.as_str()) {
+                    Some(t.id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let mut rng = rand::thread_rng();
+        pool.shuffle(&mut rng);
+        self.upcoming_ids = pool;
+    }
+
+    pub fn peek_next(&self, queue: &[Track], current: usize, repeat: RepeatMode) -> Option<usize> {
+        if queue.is_empty() {
+            return None;
+        }
+        if repeat == RepeatMode::One {
+            return Some(current);
+        }
+        let current_id = queue.get(current).map(|t| t.id.as_str());
+        for uid in &self.upcoming_ids {
+            if Some(uid.as_str()) == current_id {
+                continue;
+            }
+            if let Some(idx) = queue.iter().position(|t| &t.id == uid) {
+                return Some(idx);
+            }
+        }
+        let played: std::collections::HashSet<&str> =
+            self.played_history.iter().map(|s| s.as_str()).collect();
+        queue
+            .iter()
+            .position(|t| Some(t.id.as_str()) != current_id && !played.contains(t.id.as_str()))
+    }
+
+    pub fn pick_next(&mut self, queue: &[Track], current: usize, repeat: RepeatMode) -> Option<usize> {
+        if queue.is_empty() {
+            return None;
+        }
+        if repeat == RepeatMode::One {
+            return Some(current);
+        }
+        let current_id = queue.get(current).map(|t| t.id.as_str());
+        if let Some(cid) = current_id {
+            self.record_played(cid);
+        }
+
+        // Drop stale IDs that were removed from queue
+        let present: std::collections::HashSet<&str> = queue.iter().map(|t| t.id.as_str()).collect();
+        self.upcoming_ids.retain(|id| present.contains(id.as_str()) && Some(id.as_str()) != current_id);
+
+        if self.upcoming_ids.is_empty() {
+            // Check if any newly added unplayed tracks exist
+            self.rebuild_upcoming(queue, current_id);
+        }
+
+        if let Some(next_id) = self.upcoming_ids.first().cloned() {
+            self.upcoming_ids.remove(0);
+            if let Some(idx) = queue.iter().position(|t| t.id == next_id) {
+                return Some(idx);
+            }
+        }
+
+        if repeat == RepeatMode::All && queue.len() > 1 {
+            // Start a fresh cycle excluding only the current track
+            self.reset_with_current(queue, current_id);
+            if let Some(next_id) = self.upcoming_ids.first().cloned() {
+                self.upcoming_ids.remove(0);
+                return queue.iter().position(|t| t.id == next_id);
+            }
+        }
+
+        None
+    }
+
+    pub fn pick_prev(&mut self, queue: &[Track], current: usize) -> Option<usize> {
+        if queue.is_empty() {
+            return None;
+        }
+        let current_id = queue.get(current).map(|t| t.id.as_str());
+        if let Some(cid) = current_id {
+            if self.played_history.last().map(|s| s.as_str()) == Some(cid) {
+                self.played_history.pop();
+            }
+            if !self.upcoming_ids.iter().any(|id| id == cid) {
+                self.upcoming_ids.insert(0, cid.to_string());
+            }
+        }
+        while let Some(prev_id) = self.played_history.pop() {
+            if Some(prev_id.as_str()) == current_id {
+                continue;
+            }
+            if let Some(idx) = queue.iter().position(|t| t.id == prev_id) {
+                return Some(idx);
+            }
+        }
+        None
+    }
+}
+
 pub fn pick_next_index(snapshot: &PlayerSnapshot) -> Option<usize> {
     if snapshot.queue.is_empty() {
         return None;
@@ -467,15 +607,6 @@ pub fn pick_next_index(snapshot: &PlayerSnapshot) -> Option<usize> {
     let current = snapshot.queue_index.unwrap_or(0);
     if snapshot.repeat == RepeatMode::One {
         return Some(current);
-    }
-    if snapshot.shuffle && snapshot.queue.len() > 1 {
-        use rand::Rng;
-        let mut rng = rand::thread_rng();
-        let mut next = rng.gen_range(0..snapshot.queue.len());
-        if next == current {
-            next = (current + 1) % snapshot.queue.len();
-        }
-        return Some(next);
     }
     if current + 1 < snapshot.queue.len() {
         Some(current + 1)
@@ -535,5 +666,61 @@ mod tests {
     fn resolving_generation_blocks_stale_error_events() {
         assert!(should_ignore_player_error(42));
         assert!(!should_ignore_player_error(0));
+    }
+
+    fn dummy_track(id: &str) -> Track {
+        Track {
+            id: id.to_string(),
+            source: crate::models::Source::Vk,
+            title: id.to_string(),
+            artist: "artist".to_string(),
+            album: None,
+            duration: 180,
+            cover_url: None,
+            stream_url: None,
+            liked: false,
+            owner_id: None,
+            access_key: None,
+        }
+    }
+
+    #[test]
+    fn shuffle_never_repeats_until_cycle_completes() {
+        let queue: Vec<Track> = (0..10).map(|i| dummy_track(&format!("t{i}"))).collect();
+        let mut sh = ShuffleState::default();
+        let mut cur = 0usize;
+        sh.reset_with_current(&queue, Some(&queue[cur].id));
+
+        let mut seen = vec![queue[cur].id.clone()];
+        for _ in 0..9 {
+            let next = sh.pick_next(&queue, cur, RepeatMode::Off).expect("should have next");
+            let nid = queue[next].id.clone();
+            assert!(!seen.contains(&nid), "repeated track {nid} before cycle finished");
+            seen.push(nid);
+            sh.record_played(&queue[next].id);
+            cur = next;
+        }
+        assert_eq!(seen.len(), 10);
+        // RepeatMode::Off stops after all tracks played
+        assert_eq!(sh.pick_next(&queue, cur, RepeatMode::Off), None);
+        // RepeatMode::All starts a new cycle without immediately repeating current
+        let wrapped = sh.pick_next(&queue, cur, RepeatMode::All).expect("should wrap");
+        assert_ne!(wrapped, cur);
+    }
+
+    #[test]
+    fn shuffle_prev_returns_to_history_track() {
+        let queue: Vec<Track> = (0..5).map(|i| dummy_track(&format!("t{i}"))).collect();
+        let mut sh = ShuffleState::default();
+        let start = 0usize;
+        sh.reset_with_current(&queue, Some(&queue[start].id));
+
+        let second = sh.pick_next(&queue, start, RepeatMode::Off).unwrap();
+        sh.record_played(&queue[second].id);
+        let third = sh.pick_next(&queue, second, RepeatMode::Off).unwrap();
+        sh.record_played(&queue[third].id);
+
+        assert_eq!(sh.pick_prev(&queue, third), Some(second));
+        assert_eq!(sh.pick_prev(&queue, second), Some(start));
     }
 }

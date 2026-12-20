@@ -642,16 +642,33 @@ pub async fn get_explore_playlists(
     sapisid: Option<&str>,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<Vec<Playlist>> {
-    let (explore_res, charts_res) = tokio::join!(
+    let (home_res, explore_res, charts_res) = tokio::join!(
+        yt_browse("FEmusic_home", cookie, sapisid, proxy),
         yt_browse("FEmusic_explore", cookie, sapisid, proxy),
         yt_browse("FEmusic_charts", cookie, sapisid, proxy)
     );
-    let mut out = Vec::new();
+    let mut raw = Vec::new();
+    if let Ok(home) = home_res {
+        collect_playlists_recursive(&home, &mut raw);
+        if let Some(tok) = extract_continuation_token(&home) {
+            if let Ok(next_val) = yt_browse_continuation(&tok, cookie, sapisid, proxy).await {
+                collect_playlists_recursive(&next_val, &mut raw);
+            }
+        }
+    }
     if let Ok(exp) = explore_res {
-        collect_playlists_recursive(&exp, &mut out);
+        collect_playlists_recursive(&exp, &mut raw);
     }
     if let Ok(ch) = charts_res {
-        collect_playlists_recursive(&ch, &mut out);
+        collect_playlists_recursive(&ch, &mut raw);
+    }
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(raw.len());
+    for p in raw {
+        let key = p.id.strip_prefix("VL").unwrap_or(&p.id).to_string();
+        if seen.insert(key) {
+            out.push(p);
+        }
     }
     Ok(out)
 }
@@ -972,20 +989,20 @@ pub(crate) struct InnerTubeProfile {
 
 pub(crate) const INNERTUBE_CLIENTS: &[InnerTubeProfile] = &[
     InnerTubeProfile {
-        name: "ANDROID_VR",
-        version: "1.60.19",
-        ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-        os_name: "Android",
-        os_version: "12L",
-        android_sdk: Some(32),
-    },
-    InnerTubeProfile {
         name: "IOS",
         version: "20.10.4",
         ua: "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         os_name: "iOS",
         os_version: "18.3.2.22D82",
         android_sdk: None,
+    },
+    InnerTubeProfile {
+        name: "ANDROID_VR",
+        version: "1.60.19",
+        ua: "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        os_name: "Android",
+        os_version: "12L",
+        android_sdk: Some(32),
     },
     InnerTubeProfile {
         name: "ANDROID",
@@ -1057,23 +1074,54 @@ async fn resolve_via_innertube(
         mode: crate::models::ProxyMode::Direct,
         url: String::new(),
     };
-    let mut proxy_candidates: Vec<(&ProxyConfig, bool)> = Vec::with_capacity(2);
-    if proxy.mode == crate::models::ProxyMode::Warp {
-        #[cfg(target_os = "android")]
-        {
-            proxy_candidates.push((&direct_cfg, true));
-            proxy_candidates.push((proxy, false));
+    let system_cfg = ProxyConfig {
+        mode: crate::models::ProxyMode::System,
+        url: String::new(),
+    };
+    let warp_cfg = ProxyConfig {
+        mode: crate::models::ProxyMode::Warp,
+        url: String::new(),
+    };
+    let warp_alive = crate::warp_manager::socks_url().is_some();
+    let mut proxy_candidates: Vec<(&ProxyConfig, bool)> = Vec::with_capacity(3);
+    match proxy.mode {
+        crate::models::ProxyMode::Warp => {
+            #[cfg(target_os = "android")]
+            {
+                proxy_candidates.push((&direct_cfg, true));
+                proxy_candidates.push((proxy, false));
+            }
+            #[cfg(not(target_os = "android"))]
+            {
+                proxy_candidates.push((proxy, false));
+                proxy_candidates.push((&direct_cfg, true));
+            }
         }
-        #[cfg(not(target_os = "android"))]
-        {
+        crate::models::ProxyMode::System => {
             proxy_candidates.push((proxy, false));
             proxy_candidates.push((&direct_cfg, true));
+            if warp_alive {
+                proxy_candidates.push((&warp_cfg, false));
+            }
         }
-    } else {
-        proxy_candidates.push((proxy, proxy.mode == crate::models::ProxyMode::Direct));
+        crate::models::ProxyMode::Direct => {
+            proxy_candidates.push((&direct_cfg, true));
+            if warp_alive {
+                proxy_candidates.push((&warp_cfg, false));
+            } else {
+                proxy_candidates.push((&system_cfg, false));
+            }
+        }
+        crate::models::ProxyMode::Custom => {
+            proxy_candidates.push((proxy, false));
+            proxy_candidates.push((&direct_cfg, true));
+            if warp_alive {
+                proxy_candidates.push((&warp_cfg, false));
+            }
+        }
     }
 
-    'proxy_loop: for (cand_proxy, is_direct) in proxy_candidates {
+    for (cand_proxy, is_direct) in proxy_candidates {
         for prof in INNERTUBE_CLIENTS.iter().skip(start_idx) {
             let Ok(client) = build_client(cand_proxy, prof.ua) else {
                 continue;
@@ -1100,19 +1148,19 @@ async fn resolve_via_innertube(
                 "racyCheckOk": true
             });
             for endpoint in endpoints {
-                let Ok(Ok(res)) = tokio::time::timeout(
-                    std::time::Duration::from_secs(if cfg!(target_os = "android") { 4 } else { 7 }),
-                    client.post(endpoint).json(&body).send(),
+                let Ok(Ok(val)) = tokio::time::timeout(
+                    std::time::Duration::from_secs(if cfg!(target_os = "android") { 5 } else { 8 }),
+                    async {
+                        let res = client.post(endpoint).json(&body).send().await?;
+                        if !res.status().is_success() {
+                            anyhow::bail!("HTTP {}", res.status());
+                        }
+                        let v = res.json::<Value>().await?;
+                        Ok::<Value, anyhow::Error>(v)
+                    },
                 )
                 .await
                 else {
-                    continue;
-                };
-                if !res.status().is_success() {
-                    eprintln!("[ytmusic] {} HTTP {} ({endpoint})", prof.name, res.status());
-                    continue;
-                }
-                let Ok(val) = res.json::<Value>().await else {
                     continue;
                 };
                 if let Some(url) = extract_best_audio_url(&val) {
@@ -1120,10 +1168,10 @@ async fn resolve_via_innertube(
                 }
                 if let Some(st) = val.get("playabilityStatus") {
                     let status_str = st.get("status").and_then(|s| s.as_str()).unwrap_or("");
-                    eprintln!("[ytmusic] {} no audio url: {}", prof.name, st);
-                    if status_str == "LOGIN_REQUIRED" {
-                        continue 'proxy_loop;
-                    }
+                    eprintln!("[ytmusic] {} no audio url ({}): {}", prof.name, status_str, st);
+                    // Do NOT abort the entire proxy route on LOGIN_REQUIRED:
+                    // other InnerTube client profiles often bypass VPN bot checks.
+                    continue;
                 }
             }
         }
@@ -1160,9 +1208,10 @@ pub async fn resolve_stream_with_route(
     }
     if let Some((url, ua, is_direct)) = resolve_via_innertube(video_id, proxy, 0).await {
         let playback_proxy = if is_direct {
-            None
+            Some(String::new())
         } else {
             crate::config::mpv_proxy_arg(proxy)
+                .or_else(crate::warp_manager::warp_http_bridge_url)
         };
         return Ok((url, ua, playback_proxy));
     }
@@ -1178,13 +1227,17 @@ async fn resolve_via_ytdlp(
     let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
     let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
     let mut proxy_attempts: Vec<Option<String>> = Vec::new();
-    if proxy.mode == crate::models::ProxyMode::Warp {
-        proxy_attempts.push(None);
-        if let Some(p) = crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()) {
-            proxy_attempts.push(Some(p));
+    match proxy.mode {
+        crate::models::ProxyMode::Warp | crate::models::ProxyMode::Custom => {
+            if let Some(p) = crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()) {
+                proxy_attempts.push(Some(p));
+            }
+            // Fallback directly via active VPN/network interface
+            proxy_attempts.push(None);
         }
-    } else {
-        proxy_attempts.push(crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()));
+        _ => {
+            proxy_attempts.push(crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()));
+        }
     }
 
     for p_opt in proxy_attempts {
@@ -1192,14 +1245,16 @@ async fn resolve_via_ytdlp(
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
         cmd.arg("-f")
-            .arg("bestaudio/best")
+            .arg("bestaudio[protocol^=http]/bestaudio/best")
+            .arg("--force-ipv4")
+            .arg("--socket-timeout")
+            .arg("10")
             .arg("--print")
             .arg("%(url)s")
             .arg("--print")
             .arg("%(http_headers.User-Agent)s")
             .arg("--no-warnings")
             .arg("--no-playlist")
-            .arg("--no-check-certificates")
             .kill_on_drop(true);
 
         if std::path::Path::new("/usr/bin/node").exists() {
@@ -1258,7 +1313,6 @@ pub async fn resolve_stream_url(
             .arg("%(http_headers.User-Agent)s")
             .arg("--no-warnings")
             .arg("--no-playlist")
-            .arg("--no-check-certificates")
             .kill_on_drop(true);
 
         if std::path::Path::new("/usr/bin/node").exists() {
@@ -1324,6 +1378,7 @@ pub async fn resolve_stream_with_route_fallback(
     Ok((url, ua, crate::config::mpv_proxy_arg(proxy)))
 }
 
+#[allow(dead_code)]
 pub async fn resolve_stream_url_fallback(
     video_id: &str,
     proxy: &ProxyConfig,
@@ -1366,9 +1421,9 @@ mod tests {
 
     #[test]
     fn innertube_clients_order_and_fallback_skip() {
-        assert_eq!(INNERTUBE_CLIENTS[0].name, "ANDROID_VR");
+        assert_eq!(INNERTUBE_CLIENTS[0].name, "IOS");
         let names: Vec<&str> = INNERTUBE_CLIENTS.iter().map(|c| c.name).collect();
-        assert!(names.contains(&"IOS"));
+        assert!(names.contains(&"ANDROID_VR"));
         assert!(names.contains(&"ANDROID"));
         assert!(names.contains(&"TVHTML5_SIMPLY_EMBEDDED_PLAYER"));
         assert!(INNERTUBE_CLIENTS[1..].len() >= 3);

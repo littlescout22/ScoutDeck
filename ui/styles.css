@@ -2478,35 +2478,84 @@ html[data-theme="retro"] .volume-slider { width: 64px; min-width: 64px; }
   min-width: 36px;
 }
 
-/* Secret Easter-Egg Theme: Minecraft Craft Deck */
+/* Secret Easter-Egg Theme: Authentic Minecraft GUI / Inventory */
 html[data-theme="minecraft"] {
-  --bg: #181614;
-  --surface: #2b2926;
-  --surface-strong: #373430;
-  --border: #12110f;
+  --bg: #171513;
+  --bg-base: #171513;
+  --panel-bg: #2e2c29;
+  --surface: #36332f;
+  --surface-strong: #43403a;
+  --card-bg: #252320;
+  --card-hover: #3b3935;
+  --border: #0b0b0a;
   --text: #f3f1eb;
-  --text-dim: #b4b0a5;
-  --accent: #62c92b;
-  --radius: 2px;
+  --text-dim: #bab6ab;
+  --accent: #62c92b !important;
+  --accent-glow: rgba(128, 255, 32, 0.3) !important;
+  --vk: #4aa3df;
+  --yt: #e04f4f;
+  --blur: none;
+  --radius: 0px;
+  --ctrl-radius: 0px;
+  --pill-radius: 0px;
+  --seg-radius: 0px;
+  --panel-radius: 0px;
   font-family: 'JetBrains Mono', 'Fira Code', monospace;
 }
 
 html[data-theme="minecraft"] body {
-  background-color: #181614;
+  background-color: #171513;
   background-image:
-    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
-  background-size: 16px 16px;
+    linear-gradient(45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.025) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(0, 0, 0, 0.16) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(0, 0, 0, 0.16) 75%);
+  background-size: 32px 32px;
+  background-position: 0 0, 0 16px, 16px -16px, -16px 0;
+  image-rendering: pixelated;
 }
 
-html[data-theme="minecraft"] .ambient-orbs {
-  display: none;
+html[data-theme="minecraft"] .ambient-orbs,
+html[data-theme="minecraft"] .ambient-cover {
+  display: none !important;
+  opacity: 0 !important;
 }
 
 html[data-theme="minecraft"] .top-dock {
-  background: #3a2a1d;
-  border-bottom: 4px solid #5d9b37;
-  box-shadow: 0 4px 0 #000;
+  background: linear-gradient(180deg, #5d9b37 0%, #5d9b37 7px, #477829 7px, #477829 12px, #3b2a1d 12px, #2b1e14 100%);
+  border-bottom: 4px solid #0e0c09;
+  box-shadow: 0 4px 0 rgba(0, 0, 0, 0.85);
+  gap: 8px;
+}
+
+html[data-theme="minecraft"] .nav-capsule {
+  min-width: 0;
+  flex: 0 1 auto;
+  gap: 2px;
+  padding: 3px;
+}
+
+html[data-theme="minecraft"] .nav-tab {
+  padding: 5px 8px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+html[data-theme="minecraft"] .service-chip {
+  padding: 5px 8px;
+  font-size: 11px;
+}
+
+html[data-theme="minecraft"] .slider {
+  height: 8px;
+  border-radius: 0;
+  border: 2px solid #000;
+  background: linear-gradient(
+    to right,
+    #80ff20 0%,
+    #56a825 var(--fill-pct, 0%),
+    #1c1c1c var(--fill-pct, 0%)
+  ) !important;
 }
 
 html[data-theme="minecraft"] .nav-capsule,
@@ -2518,19 +2567,48 @@ html[data-theme="minecraft"] .service-chip,
 html[data-theme="minecraft"] .widget-card,
 html[data-theme="minecraft"] .card,
 html[data-theme="minecraft"] .playlist-card,
+html[data-theme="minecraft"] .saved-yt-hero-card,
+html[data-theme="minecraft"] .smart-mood-card,
+html[data-theme="minecraft"] .qa-chip,
 html[data-theme="minecraft"] .track-row,
 html[data-theme="minecraft"] .tool-pill,
 html[data-theme="minecraft"] .glass-icon-btn,
 html[data-theme="minecraft"] .text-input,
 html[data-theme="minecraft"] .eq-panel,
 html[data-theme="minecraft"] .vinyl-deck,
-html[data-theme="minecraft"] .stage-main {
-  border-radius: 2px !important;
+html[data-theme="minecraft"] .stage-main,
+html[data-theme="minecraft"] .sd-modal-dialog {
+  border-radius: 0 !important;
   border: 2px solid #0e0e0d !important;
+  background-color: #2b2926;
   box-shadow:
-    inset 2px 2px 0 rgba(255, 255, 255, 0.14),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.48),
-    3px 3px 0 rgba(0, 0, 0, 0.7) !important;
+    inset 3px 3px 0 rgba(255, 255, 255, 0.16),
+    inset -3px -3px 0 rgba(0, 0, 0, 0.55),
+    4px 4px 0 rgba(0, 0, 0, 0.75) !important;
+}
+
+html[data-theme="minecraft"] .deck-tools-row-wrap .glass-icon-btn,
+html[data-theme="minecraft"] .track-row .glass-icon-btn {
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.2),
+    1px 1px 0 #000 !important;
+}
+
+/* Inventory slot feel for cards & track rows */
+html[data-theme="minecraft"] .playlist-card,
+html[data-theme="minecraft"] .recent-chip,
+html[data-theme="minecraft"] .cover-pick-tile {
+  background: #23211e !important;
+  box-shadow:
+    inset 3px 3px 0 rgba(0, 0, 0, 0.65),
+    inset -2px -2px 0 rgba(255, 255, 255, 0.14) !important;
+}
+html[data-theme="minecraft"] .playlist-card:hover,
+html[data-theme="minecraft"] .track-row:hover,
+html[data-theme="minecraft"] .smart-mood-card:hover,
+html[data-theme="minecraft"] .qa-chip:hover {
+  background: #3f3d37 !important;
+  border-color: #ffffa0 !important;
 }
 
 html[data-theme="minecraft"] .nav-tab,
@@ -2540,40 +2618,91 @@ html[data-theme="minecraft"] .primary-btn,
 html[data-theme="minecraft"] .secondary-btn,
 html[data-theme="minecraft"] .eq-preset-btn,
 html[data-theme="minecraft"] .play-orb {
-  border-radius: 2px !important;
-  border: 2px solid #0e0e0d !important;
+  border-radius: 0 !important;
+  border: 2px solid #0b0b0a !important;
+  font-weight: 700;
+  text-shadow: 2px 2px 0 rgba(0, 0, 0, 0.75);
   box-shadow:
-    inset 2px 2px 0 rgba(255, 255, 255, 0.25),
-    inset -2px -2px 0 rgba(0, 0, 0, 0.45),
+    inset 2px 2px 0 rgba(255, 255, 255, 0.30),
+    inset -2px -2px 0 rgba(0, 0, 0, 0.52),
     2px 2px 0 #000 !important;
+}
+
+html[data-theme="minecraft"] .primary-btn:active,
+html[data-theme="minecraft"] .secondary-btn:active,
+html[data-theme="minecraft"] .play-orb:active,
+html[data-theme="minecraft"] .nav-tab:active {
+  transform: translate(1px, 2px);
+  box-shadow:
+    inset 2px 2px 0 rgba(0, 0, 0, 0.55),
+    1px 1px 0 #000 !important;
 }
 
 html[data-theme="minecraft"] .nav-tab.active,
 html[data-theme="minecraft"] .seg-btn.active,
+html[data-theme="minecraft"] .deck-mode-btn.active,
 html[data-theme="minecraft"] .primary-btn,
-html[data-theme="minecraft"] .play-orb {
-  background: #5d9b37 !important;
-  color: #fff !important;
-  text-shadow: 1px 1px 0 #1f3b0e;
+html[data-theme="minecraft"] .play-orb,
+html[data-theme="minecraft"] .smart-mood-card.active {
+  background: linear-gradient(180deg, #74d936 0%, #56a825 100%) !important;
+  color: #ffffff !important;
+  text-shadow: 2px 2px 0 #1f3b0e;
+}
+
+html[data-theme="minecraft"] .track-row.active {
+  background: #2f4222 !important;
+  border: 2px solid #80ff20 !important;
+  box-shadow: inset 2px 2px 0 rgba(128, 255, 32, 0.35), 2px 2px 0 #000 !important;
 }
 
 html[data-theme="minecraft"] .vinyl-platter,
 html[data-theme="minecraft"] .vinyl-disc,
-html[data-theme="minecraft"] .vinyl-label {
-  border-radius: 4px !important;
+html[data-theme="minecraft"] .vinyl-label,
+html[data-theme="minecraft"] .track-cover,
+html[data-theme="minecraft"] .playlist-cover,
+html[data-theme="minecraft"] .jam-cover {
+  border-radius: 0 !important;
   border: 2px solid #0e0e0d !important;
 }
 
+/* XP bar seek slider */
 html[data-theme="minecraft"] .seek-slider::-webkit-slider-runnable-track {
-  background: #232323;
-  border: 1px solid #000;
+  height: 10px;
+  background: repeating-linear-gradient(
+    90deg,
+    #1c1c1c 0px,
+    #1c1c1c 14px,
+    #0a0a0a 14px,
+    #0a0a0a 16px
+  );
+  border: 2px solid #000;
+  border-radius: 0;
+}
+html[data-theme="minecraft"] .seek-slider::-webkit-slider-thumb {
+  width: 12px;
+  height: 18px;
+  margin-top: -6px;
+  background: #80ff20;
+  border: 2px solid #133804;
   border-radius: 0;
 }
 
+html[data-theme="minecraft"] .source-badge.tactical {
+  border-radius: 0 !important;
+  border: 2px solid #0b0b0a;
+  font-weight: 800;
+}
+html[data-theme="minecraft"] .source-badge.tactical.is-buffering {
+  background: #2f4222 !important;
+  color: #80ff20 !important;
+  border-color: #80ff20 !important;
+}
+
 html[data-theme="minecraft"] .brand-name::after {
-  content: " [MC]";
+  content: " [LVL 27]";
   color: #80ff20;
   font-size: 11px;
+  text-shadow: 1px 1px 0 #1f3b0e;
 }
 
 /* Minimalist Mini-Player Mode (placed after all theme overrides) */
@@ -3191,59 +3320,497 @@ html.is-android body {
   white-space: nowrap;
 }
 
-/* Theme 6: Mann Co. / TF2 Industrial (Secret Theme #2) */
-html[data-theme="tf2"] {
-  --bg-base: #1b1815;
-  --panel-bg: rgba(38, 33, 29, 0.96);
-  --card-bg: rgba(52, 45, 39, 0.72);
-  --card-hover: rgba(68, 59, 51, 0.88);
-  --border: rgba(184, 159, 128, 0.22);
-  --specular: color-mix(in srgb, var(--accent) 42%, transparent);
-  --text: #f5eedc;
-  --text-dim: #b8ab96;
-  --accent: #e09826;
-  --accent-glow: color-mix(in srgb, var(--accent) 30%, transparent);
-  --vk: #5b7a8c;
-  --yt: #b8383b;
-  --blur: none;
-  --ctrl-radius: 4px;
-  --pill-radius: 4px;
-  --seg-radius: 4px;
-  --panel-radius: 6px;
+/* New Smart Playlist / Cover Search / Quick Access / Unified Playlist UI */
+.quick-access-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
 }
-html[data-theme="tf2"] .ambient-cover {
+.qa-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+.qa-chip:hover {
+  background: var(--card-hover);
+  transform: translateY(-1px);
+}
+.pl-hero-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+.pl-source-badge {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+  z-index: 2;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: rgba(0, 0, 0, 0.72);
+  color: #fff;
+}
+.pl-source-badge.vk { color: #7cc0ff; }
+.pl-source-badge.yt { color: #ff6e84; }
+.pl-source-badge.local { color: var(--accent); }
+.pl-cover-edit-btn,
+.pl-remove-btn {
+  position: absolute;
+  top: 8px;
+  z-index: 2;
+  width: 26px !important;
+  height: 26px !important;
+  font-size: 12px !important;
+  background: rgba(0, 0, 0, 0.72) !important;
+}
+.pl-cover-edit-btn { right: 8px; }
+.pl-remove-btn { right: 38px; }
+.playlist-cover-empty {
+  display: grid;
+  place-items: center;
+  font-size: 32px;
+  color: var(--text-dim);
+  background: var(--card-bg);
+}
+
+.sd-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.68);
+  backdrop-filter: blur(8px);
+}
+.sd-modal-dialog {
+  width: min(640px, 100%);
+  max-height: 86vh;
+  overflow-y: auto;
+  border-radius: 16px;
+  border: 1px solid var(--border);
+  background: var(--panel-bg, #161820);
+  padding: 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+}
+.sd-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.sd-modal-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.smart-mood-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(135px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.smart-mood-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.smart-mood-card:hover { background: var(--card-hover); }
+.smart-mood-card.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--card-bg));
+}
+.smart-mood-icon { font-size: 18px; }
+.smart-mood-title { font-size: 13px; font-weight: 700; }
+.smart-mood-desc { font-size: 11px; color: var(--text-dim); line-height: 1.25; }
+.smart-controls-row {
+  display: flex;
+  gap: 8px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.cover-search-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+.cover-pick-tile {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--card-bg);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+.cover-pick-tile:hover {
+  border-color: var(--accent);
+  background: var(--card-hover);
+}
+.cover-pick-tile img {
+  width: 100%;
+  aspect-ratio: 1;
+  object-fit: cover;
+  border-radius: 6px;
+}
+.cover-pick-tile span {
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cp-cover-preview {
+  width: 104px;
+  height: 104px;
+  border-radius: 12px;
+  border: 1px dashed var(--border);
+  background: var(--card-bg);
+  color: var(--text-dim);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  cursor: pointer;
+  padding: 0;
+  font-size: 12px;
+}
+.cp-cover-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* Theme 6: Mann Co. / Team Fortress 2 Authentic HUD & Main Menu (Secret Theme #2) */
+html[data-theme="tf2"] {
+  --bg-base: #211e1a;
+  --panel-bg: #2c2722;
+  --card-bg: #363029;
+  --card-hover: #463e35;
+  --border: #55493c;
+  --specular: rgba(232, 168, 53, 0.35);
+  --text: #f3ead8;
+  --text-dim: #baa98e;
+  --accent: #cf6a32 !important;
+  --accent-glow: rgba(207, 106, 50, 0.35) !important;
+  --vk: #5885a2; /* BLU Team */
+  --yt: #b8383b; /* RED Team */
+  --blur: none;
+  --ctrl-radius: 3px;
+  --pill-radius: 3px;
+  --seg-radius: 3px;
+  --panel-radius: 4px;
+  font-family: 'Oswald', 'Roboto Condensed', 'Arial Narrow', 'Inter', sans-serif;
+}
+html[data-theme="tf2"] body {
+  background-color: #211e1a;
+  background-image:
+    radial-gradient(ellipse at 50% 0%, rgba(207, 106, 50, 0.12), transparent 58%),
+    repeating-linear-gradient(
+      -45deg,
+      rgba(0, 0, 0, 0.08) 0px,
+      rgba(0, 0, 0, 0.08) 6px,
+      transparent 6px,
+      transparent 14px
+    );
+}
+html[data-theme="tf2"] .ambient-cover,
+html[data-theme="tf2"] .ambient-orbs {
+  display: none !important;
   opacity: 0 !important;
+}
+html[data-theme="tf2"] .top-dock {
+  background: linear-gradient(180deg, #3c342c 0%, #27221d 100%);
+  border-bottom: 4px solid #cf6a32;
+  box-shadow:
+    inset 0 1px 0 rgba(243, 234, 216, 0.2),
+    0 4px 0 #14110e;
+  gap: 8px;
+  padding-left: 12px;
+  padding-right: 12px;
+}
+html[data-theme="tf2"] .nav-capsule {
+  min-width: 0;
+  flex: 0 1 auto;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 4px !important;
+  border: 1px solid #4a3f33 !important;
+  background: #231f1b !important;
+}
+html[data-theme="tf2"] .nav-tab {
+  padding: 5px 8px;
+  font-size: 11px;
+  letter-spacing: 0.025em;
+  line-height: 1.1;
+  white-space: nowrap;
+  border: 1px solid transparent !important;
+  border-radius: 3px !important;
+}
+html[data-theme="tf2"] .top-actions {
+  flex-shrink: 0;
+  gap: 5px;
+}
+html[data-theme="tf2"] .service-chip {
+  padding: 5px 8px;
+  font-size: 11px;
+  border-radius: 3px !important;
+  border: 1px solid #4a3f33 !important;
+}
+html[data-theme="tf2"] .brand-name::after {
+  content: "MANN CO.";
+  color: #e8a835;
+  font-size: 9px;
+  letter-spacing: 0.04em;
+  padding: 1px 4px;
+  margin-left: 5px;
+  border: 1px solid #e8a835;
+  background: rgba(207, 106, 50, 0.16);
+  vertical-align: middle;
+}
+html[data-theme="tf2"] .top-dock::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 4px;
+  background: repeating-linear-gradient(
+    -45deg,
+    #e8a835 0px,
+    #e8a835 10px,
+    #1c1916 10px,
+    #1c1916 20px
+  );
+  pointer-events: none;
+}
+html[data-theme="tf2"] .vinyl-deck,
+html[data-theme="tf2"] .stage-main,
+html[data-theme="tf2"] .widget-card,
+html[data-theme="tf2"] .card,
+html[data-theme="tf2"] .playlist-card,
+html[data-theme="tf2"] .saved-yt-hero-card,
+html[data-theme="tf2"] .sd-modal-dialog,
+html[data-theme="tf2"] .eq-panel {
+  border-radius: 4px !important;
+  border: 2px solid #4a3f33 !important;
+  background: linear-gradient(180deg, #38312a 0%, #2a2520 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(245, 238, 220, 0.16),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.45),
+    0 4px 0 rgba(16, 13, 10, 0.72) !important;
 }
 html[data-theme="tf2"] .vinyl-deck,
 html[data-theme="tf2"] .stage-main {
-  border-top: 3px solid var(--accent);
-  border-radius: 6px;
+  border-top: 4px solid #cf6a32 !important;
 }
 html[data-theme="tf2"] .section-header h2,
-html[data-theme="tf2"] .brand-name {
+html[data-theme="tf2"] .home-section-head h2,
+html[data-theme="tf2"] .brand-name,
+html[data-theme="tf2"] .widget-title,
+html[data-theme="tf2"] .widget-big,
+html[data-theme="tf2"] .nav-tab,
+html[data-theme="tf2"] .primary-btn,
+html[data-theme="tf2"] .secondary-btn,
+html[data-theme="tf2"] .pill-action-btn {
   text-transform: uppercase;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.055em;
   font-weight: 800;
+}
+html[data-theme="tf2"] .brand-name {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 html[data-theme="tf2"] .play-orb,
 html[data-theme="tf2"] .primary-btn {
-  background: var(--accent);
-  color: #1b1815;
-  font-weight: 800;
+  background: linear-gradient(180deg, #e8a835 0%, #cf6a32 100%) !important;
+  color: #191511 !important;
+  border: 2px solid #16120e !important;
+  border-radius: 3px !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 244, 214, 0.55),
+    0 3px 0 #7a3614 !important;
 }
-html[data-theme="tf2"] .nav-tab.active {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
-  border-bottom: 2px solid var(--accent);
+html[data-theme="tf2"] .play-orb:active,
+html[data-theme="tf2"] .primary-btn:active {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #7a3614 !important;
+}
+html[data-theme="tf2"] .secondary-btn,
+html[data-theme="tf2"] .pill-action-btn,
+html[data-theme="tf2"] .qa-chip,
+html[data-theme="tf2"] .smart-mood-card {
+  background: linear-gradient(180deg, #4b433a 0%, #373029 100%) !important;
+  border: 2px solid #1a1612 !important;
+  border-radius: 3px !important;
+  color: #f3ead8 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 0 #14110e !important;
+}
+html[data-theme="tf2"] .nav-tab.active,
+html[data-theme="tf2"] .seg-btn.active,
+html[data-theme="tf2"] .deck-mode-btn.active,
+html[data-theme="tf2"] .smart-mood-card.active {
+  background: linear-gradient(180deg, #cf6a32 0%, #a24a1e 100%) !important;
+  color: #fff6e6 !important;
+  border: 1px solid #e8a835 !important;
+  box-shadow: inset 0 1px 0 rgba(255, 240, 200, 0.35), 0 1px 0 #14110e !important;
+}
+html[data-theme="tf2"] .deck-mode-switch {
+  border-radius: 3px !important;
+  border: 1px solid #4a3f33 !important;
+  background: #231f1b !important;
+}
+html[data-theme="tf2"] .deck-mode-btn {
+  border-radius: 2px !important;
+  border: 1px solid transparent;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  font-weight: 700;
+}
+html[data-theme="tf2"] .source-pill,
+html[data-theme="tf2"] #now-source,
+html[data-theme="tf2"] .source-badge.tactical.is-buffering,
+html[data-theme="tf2"] .status-badge,
+html[data-theme="tf2"] .buffering-badge,
+html[data-theme="tf2"] .deck-status-pill {
+  background: rgba(207, 106, 50, 0.22) !important;
+  color: #e8a835 !important;
+  border: 1px solid #cf6a32 !important;
+  border-radius: 2px !important;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+html[data-theme="tf2"] .track-like-btn.liked,
+html[data-theme="tf2"] #btn-like.liked {
+  color: #d64545 !important;
+}
+html[data-theme="tf2"] .track-cache-btn {
+  color: #baa98e;
+  opacity: 0.85;
+}
+html[data-theme="tf2"] .track-cache-btn.cached {
+  color: #e8a835 !important;
+  opacity: 1;
+}
+html[data-theme="tf2"] .track-row {
+  border-radius: 3px !important;
+  border: 1px solid #433a30 !important;
+  background: rgba(42, 37, 32, 0.85);
+}
+html[data-theme="tf2"] .track-row:hover {
+  background: #463d33 !important;
+  border-color: #e8a835 !important;
 }
 html[data-theme="tf2"] .track-row.active {
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
-  border-left: 3px solid var(--accent);
+  background: linear-gradient(90deg, rgba(207, 106, 50, 0.25) 0%, rgba(54, 48, 41, 0.95) 100%) !important;
+  border: 1px solid #cf6a32 !important;
+  border-left: 5px solid #e8a835 !important;
+}
+html[data-theme="tf2"] .source-badge.tactical.vk,
+html[data-theme="tf2"] .pl-source-badge.vk {
+  background: #5885a2 !important; /* BLU */
+  color: #f4f8fb !important;
+  border-radius: 2px !important;
+  border: 1px solid #2b4557 !important;
+}
+html[data-theme="tf2"] .source-badge.tactical.yt,
+html[data-theme="tf2"] .pl-source-badge.yt {
+  background: #b8383b !important; /* RED */
+  color: #fff3f3 !important;
+  border-radius: 2px !important;
+  border: 1px solid #6b1c1e !important;
+}
+html[data-theme="tf2"] .slider {
+  height: 8px;
+  border-radius: 2px;
+  border: 1px solid #181410;
+  background: linear-gradient(
+    to right,
+    #e8a835 0%,
+    #cf6a32 var(--fill-pct, 0%),
+    #221e1a var(--fill-pct, 0%)
+  ) !important;
+}
+html[data-theme="tf2"] .slider::-webkit-slider-thumb {
+  width: 14px;
+  height: 18px;
+  border-radius: 2px;
+  background: #f3ead8;
+  border: 2px solid #cf6a32;
+}
+html[data-theme="tf2"] .seek-slider::-webkit-slider-runnable-track {
+  height: 8px;
+  border-radius: 2px;
+  background: transparent;
+}
+html[data-theme="tf2"] .seek-slider::-webkit-slider-thumb {
+  width: 14px;
+  height: 20px;
+  margin-top: -6px;
+  border-radius: 2px;
+  background: #f3ead8;
+  border: 2px solid #cf6a32;
+}
+html[data-theme="tf2"] .playlist-card:hover {
+  border-color: #e8a835 !important;
+  box-shadow: 0 0 0 2px rgba(232, 168, 53, 0.35), 0 4px 0 #14110e !important;
 }
 
 html[data-theme="cyber-deck"] .turntable-wrap {
   width: 256px;
   height: 256px;
+}
+
+/* Clean single-row deck bottom toolbar (remove duplicate Lyrics pill) */
+#btn-lyrics {
+  display: none !important;
+}
+html:not([data-theme="minimal-zen"]):not([data-theme="retro"]) .deck-tools-row-wrap {
+  width: 100% !important;
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: center !important;
+  flex-wrap: nowrap !important;
+  gap: 4px !important;
+}
+.deck-tools-primary,
+.deck-inline-extra {
+  display: flex !important;
+  align-items: center !important;
+  gap: 4px !important;
+}
+.deck-tools-primary .glass-icon-btn,
+.deck-inline-extra .glass-icon-btn {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
 }
 
 /* Respect reduced motion preference (R-39) */

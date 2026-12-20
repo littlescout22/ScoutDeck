@@ -168,6 +168,7 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
     private fun stopYtWebViewPlayer() {
         ytPlayerGen += 1
         AudioBridge.externalWebViewMode = false
+        AudioBridge.ytWebView = null
         ytPollScheduled = false
         AudioBridge.mainHandler.removeCallbacks(ytPollRunnable)
         AudioBridge.mainHandler.post {
@@ -220,6 +221,10 @@ class AudioPlugin(private val activity: Activity) : Plugin(activity) {
                 }
             }
             ytPlayerWebView = wv
+            AudioBridge.ytWebView = wv
+            AudioBridge.service?.ensureForeground()
+            wv.onResume()
+            wv.resumeTimers()
             wv.webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
