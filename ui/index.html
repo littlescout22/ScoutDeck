@@ -228,6 +228,10 @@
         <span id="time-total" class="time-label">0:00</span>
       </div>
 
+      <button id="deck-queue-preview" class="deck-queue-preview" type="button" title="Открыть очередь воспроизведения">
+        <span class="deck-queue-label">Очередь <span id="deck-queue-count">0</span><span aria-hidden="true"> ↗</span></span>
+        <span id="deck-queue-next">Добавьте треки в очередь</span>
+      </button>
       <div class="deck-bottom-tools">
         <div style="display:flex; gap:6px; align-items:center;" class="deck-tools-row-wrap">
           <div class="deck-tools-primary" style="display:flex; gap:6px; align-items:center;">
@@ -249,7 +253,7 @@
             <button id="btn-deck-cache" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Сохранить трек оффлайн (Opus)" aria-label="Сохранить трек оффлайн">
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M5 20h14v-2H5v2zM19 9h-4V3H9v6H5l7 7 7-7z"/></svg>
             </button>
-            <button id="btn-deck-save-yt" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Сохранить в плейлист YouTube (онлайн)" aria-label="Сохранить в плейлист YouTube">
+            <button id="btn-deck-save-yt" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Добавить в плейлист" aria-label="Добавить в плейлист">
               <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
             </button>
             <button id="btn-deck-save-vk" class="glass-icon-btn hidden" style="width:30px;height:30px;" title="Добавить в Мою музыку VK" aria-label="Добавить в Мою музыку VK">
@@ -267,7 +271,7 @@
 
       <div id="deck-options-popover" class="deck-options-popover hidden">
         <div class="deck-opt-title">Возможности плеера</div>
-        <button id="mob-opt-save-yt" type="button" class="track-sheet-btn mobile-only-opt">Сохранить в плейлист YouTube</button>
+        <button id="mob-opt-save-yt" type="button" class="track-sheet-btn mobile-only-opt">Добавить в плейлист</button>
         <button id="mob-opt-save-vk" type="button" class="track-sheet-btn mobile-only-opt">Добавить в Мою музыку VK</button>
         <button id="mob-opt-cache" type="button" class="track-sheet-btn mobile-only-opt">Сохранить оффлайн (Opus)</button>
         <label class="deck-opt-row">

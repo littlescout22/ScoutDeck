@@ -45,6 +45,8 @@ pub enum RepeatMode {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerSnapshot {
     pub current_track: Option<Track>,
+    #[serde(default)]
+    pub wants_playback: bool,
     pub is_playing: bool,
     pub is_buffering: bool,
     pub position: f64,
@@ -65,6 +67,7 @@ impl Default for PlayerSnapshot {
     fn default() -> Self {
         Self {
             current_track: None,
+            wants_playback: false,
             is_playing: false,
             is_buffering: false,
             position: 0.0,
@@ -157,6 +160,7 @@ pub struct AppConfig {
     pub spin_vinyl: bool,
     pub game_mode: bool,
     pub global_hotkeys: bool,
+    pub track_notifications: bool,
     pub normalize_audio: bool,
     pub eq_preset: String,
     pub eq_bands: Vec<f64>,
@@ -209,6 +213,7 @@ impl Default for AppConfig {
             spin_vinyl: true,
             game_mode: false,
             global_hotkeys: false,
+            track_notifications: false,
             normalize_audio: false,
             eq_preset: "flat".to_string(),
             eq_bands: vec![0.0; 10],

@@ -62,18 +62,23 @@ fn playlist_cache_store() -> &'static RwLock<HashMap<String, (Vec<Track>, Instan
     PLAYLIST_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub async fn mark_profile_blocked(profile_name: &str, duration: Duration) {
-    if profile_name.is_empty() || profile_name == "CACHE" || profile_name == "none" {
-        return;
-    }
-    blocked_profiles_store()
-        .write()
-        .await
-        .insert(profile_name.to_string(), Instant::now() + duration);
-    eprintln!(
-        "[ytmusic] blocked profile={profile_name} for {}m",
-        duration.as_secs() / 60
-    );
+fn profile_block_key(video_id: &str, proxy: &ProxyConfig, profile: &str) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut route = std::collections::hash_map::DefaultHasher::new();
+    format!("{:?}", proxy.mode).hash(&mut route);
+    crate::config::effective_proxy_url(proxy).hash(&mut route);
+    format!("{video_id}|{:x}|{profile}", route.finish())
+}
+
+async fn mark_profile_blocked(key: &str, duration: Duration) {
+    let mut store = blocked_profiles_store().write().await;
+    store.retain(|_, until| *until > Instant::now());
+    if store.len() >= 256 { store.clear(); }
+    store.insert(key.to_string(), Instant::now() + duration);
+}
+
+pub async fn clear_profile_failures() {
+    blocked_profiles_store().write().await.clear();
 }
 
 async fn is_profile_blocked(profile_name: &str) -> bool {
@@ -94,7 +99,7 @@ async fn is_profile_blocked(profile_name: &str) -> bool {
 
 /// Pre-warms DNS and TLS connection pool to YouTube Music in the background.
 pub fn warm_up_async(proxy: ProxyConfig) {
-    tokio::spawn(async move {
+    tauri::async_runtime::spawn(async move {
         if let Ok(client) = build_fast_client(&proxy, YT_UA) {
             let _ = client
                 .head("https://music.youtube.com/generate_204")
@@ -823,8 +828,15 @@ pub async fn get_library_playlists(
         yt_browse("FEmusic_liked_playlists", Some(cookie), Some(sapisid), proxy)
     );
     let mut out = Vec::new();
-    if let Ok(liked_val) = liked_res {
-        collect_playlists_recursive(&liked_val, &mut out);
+    if let Ok(mut page) = liked_res {
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            collect_playlists_recursive(&page, &mut out);
+            let Some(token) = extract_continuation_token(&page) else { break; };
+            if seen.len() >= 100 || !seen.insert(token.clone()) { break; }
+            let Ok(next) = yt_browse_continuation(&token, Some(cookie), Some(sapisid), proxy).await else { break; };
+            page = next;
+        }
     }
     if let Ok(home_val) = home_res {
         collect_playlists_recursive(&home_val, &mut out);
@@ -943,6 +955,7 @@ pub async fn add_to_playlist(
             anyhow::bail!("YouTube edit_playlist вернул статус: {status}");
         }
     }
+    playlist_cache_store().write().await.clear();
     Ok(())
 }
 
@@ -986,6 +999,7 @@ pub async fn remove_from_playlist(
             anyhow::bail!("YouTube edit_playlist вернул статус: {status}");
         }
     }
+    playlist_cache_store().write().await.clear();
     Ok(())
 }
 
@@ -1071,7 +1085,7 @@ pub fn parse_yt_playlist_input(input: &str) -> Option<(String, Option<String>)> 
                     vid_id = Some(v.into_owned());
                 }
             }
-            if let Some(l) = list_id {
+            if let Some(l) = list_id.filter(|v| v.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))) {
                 return Some((l, vid_id));
             }
         }
@@ -1120,13 +1134,41 @@ pub async fn import_custom_playlist(
     })
 }
 
+// A playlist page may also contain recommendations and their own continuation.
+fn playlist_section(val: &Value) -> Option<&Value> {
+    match val {
+        Value::Object(map) => map.get("musicPlaylistShelfRenderer")
+            .or_else(|| map.get("musicPlaylistShelfContinuation"))
+            .or_else(|| map.get("appendContinuationItemsAction"))
+            .or_else(|| map.values().find_map(playlist_section)),
+        Value::Array(items) => items.iter().find_map(playlist_section),
+        _ => None,
+    }
+}
+
+fn append_playlist_page(val: &Value, out: &mut Vec<Track>) -> Option<String> {
+    let section = playlist_section(val).unwrap_or(val);
+    if let Some(items) = section.get("contents").or_else(|| section.get("continuationItems"))
+        .and_then(Value::as_array).filter(|items| items.iter().any(|i| i.get("musicResponsiveListItemRenderer").is_some()))
+    {
+        // Repeated songs are distinct playlist entries with their own setVideoId.
+        out.extend(items.iter().filter_map(|item| parse_yt_renderer(item.get("musicResponsiveListItemRenderer")?)));
+    } else {
+        collect_tracks_recursive(section, out, usize::MAX);
+    }
+    extract_continuation_token(section)
+}
+
 pub async fn get_playlist_tracks(
     browse_id: &str,
     cookie: Option<&str>,
     sapisid: Option<&str>,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<Vec<Track>> {
-    let cache_key = format!("{}|{}", browse_id, cookie.is_some());
+    use std::hash::{Hash, Hasher};
+    let mut account = std::collections::hash_map::DefaultHasher::new();
+    cookie.hash(&mut account);
+    let cache_key = format!("{}|{}", browse_id, account.finish());
     if !browse_id.starts_with("RD") {
         if let Some((cached, ts)) = playlist_cache_store().read().await.get(&cache_key).cloned() {
             if ts.elapsed().as_secs() < PLAYLIST_CACHE_TTL_SECS {
@@ -1143,15 +1185,15 @@ pub async fn get_playlist_tracks(
             browse_id.to_string()
         };
         if let Ok(resp) = yt_browse(&normalized_id, cookie, sapisid, proxy).await {
-            collect_tracks_recursive(&resp, &mut tracks, 250);
-            let mut cur_tok = extract_continuation_token(&resp);
-            for _ in 0..2 {
-                let Some(tok) = cur_tok else { break };
-                let Ok(next_resp) = yt_browse_continuation(&tok, cookie, sapisid, proxy).await else {
-                    break;
-                };
-                collect_tracks_recursive(&next_resp, &mut tracks, 250);
-                cur_tok = extract_continuation_token(&next_resp);
+            let mut next = append_playlist_page(&resp, &mut tracks);
+            let mut seen = std::collections::HashSet::new();
+            while let Some(token) = next {
+                anyhow::ensure!(seen.len() < 500 && seen.insert(token.clone()),
+                    "YouTube вернул некорректную пагинацию плейлиста");
+                let page = yt_browse_continuation(&token, cookie, sapisid, proxy).await
+                    .map_err(|_| anyhow::anyhow!("YouTube не загрузил продолжение плейлиста. Повторите попытку"))?;
+                anyhow::ensure!(page.get("error").is_none(), "Ошибка загрузки продолжения плейлиста YouTube");
+                next = append_playlist_page(&page, &mut tracks);
             }
             if !tracks.is_empty() {
                 let mut store = playlist_cache_store().write().await;
@@ -1238,6 +1280,7 @@ pub struct ResolvedYtStream {
     pub playback_proxy: Option<String>,
     pub profile: String,
     pub is_opus: bool,
+    pub probe_ms: i64,
     pub dns_tls_ms: i64,
     pub http_status: i32,
 }
@@ -1319,7 +1362,7 @@ async fn resolve_via_innertube_race(
     proxy: &ProxyConfig,
     start_idx: usize,
     prefer_opus: bool,
-) -> Option<(String, String, bool, String, bool, i64, i32)> {
+) -> Option<ResolvedYtStream> {
     let endpoints = [
         "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
         "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
@@ -1337,60 +1380,53 @@ async fn resolve_via_innertube_race(
         url: String::new(),
     };
     let warp_alive = crate::warp_manager::socks_url().is_some();
-    let mut proxy_candidates: Vec<(ProxyConfig, bool)> = Vec::with_capacity(3);
+    let mut proxy_candidates: Vec<ProxyConfig> = Vec::with_capacity(3);
     match proxy.mode {
         crate::models::ProxyMode::Warp => {
             #[cfg(target_os = "android")]
             {
-                proxy_candidates.push((direct_cfg, true));
-                proxy_candidates.push((proxy.clone(), false));
+                proxy_candidates.push(direct_cfg);
+                proxy_candidates.push(proxy.clone());
             }
             #[cfg(not(target_os = "android"))]
             {
-                proxy_candidates.push((proxy.clone(), false));
-                proxy_candidates.push((direct_cfg, true));
+                proxy_candidates.push(proxy.clone());
+                proxy_candidates.push(direct_cfg);
             }
         }
         crate::models::ProxyMode::System => {
-            proxy_candidates.push((proxy.clone(), false));
-            proxy_candidates.push((direct_cfg, true));
+            proxy_candidates.push(proxy.clone());
+            proxy_candidates.push(direct_cfg);
             if warp_alive {
-                proxy_candidates.push((warp_cfg, false));
+                proxy_candidates.push(warp_cfg);
             }
         }
         crate::models::ProxyMode::Direct => {
-            proxy_candidates.push((direct_cfg, true));
+            proxy_candidates.push(direct_cfg);
             if warp_alive {
-                proxy_candidates.push((warp_cfg, false));
+                proxy_candidates.push(warp_cfg);
             } else {
-                proxy_candidates.push((system_cfg, false));
+                proxy_candidates.push(system_cfg);
             }
         }
         crate::models::ProxyMode::Custom => {
-            proxy_candidates.push((proxy.clone(), false));
-            proxy_candidates.push((direct_cfg, true));
+            proxy_candidates.push(proxy.clone());
+            proxy_candidates.push(direct_cfg);
             if warp_alive {
-                proxy_candidates.push((warp_cfg, false));
+                proxy_candidates.push(warp_cfg);
             }
         }
     }
 
-    let mut active_profiles = Vec::new();
-    for prof in INNERTUBE_CLIENTS.iter().skip(start_idx) {
-        if !is_profile_blocked(prof.name).await {
-            active_profiles.push(prof);
-        }
-    }
-    if active_profiles.is_empty() {
-        eprintln!("[ytmusic] all InnerTube profiles blocked for {video_id}");
-        return None;
-    }
+    let active_profiles: Vec<_> = INNERTUBE_CLIENTS.iter().skip(start_idx).collect();
 
     let visitor_data = get_visitor_data(proxy).await;
 
-    for (cand_proxy, is_direct) in proxy_candidates {
+    for cand_proxy in proxy_candidates {
         let mut join_set = tokio::task::JoinSet::new();
         for prof in &active_profiles {
+            let block_key = profile_block_key(video_id, &cand_proxy, prof.name);
+            if is_profile_blocked(&block_key).await { continue; }
             let Ok(client) = build_fast_client(&cand_proxy, prof.ua) else {
                 continue;
             };
@@ -1428,6 +1464,7 @@ async fn resolve_via_innertube_race(
                 let b = body.clone();
                 let vd_c = vd_hdr.clone();
                 let p_check = cand_proxy_inner.clone();
+                let block_key = block_key.clone();
                 join_set.spawn(async move {
                     let t0 = Instant::now();
                     let mut req = c.post(endpoint).json(&b);
@@ -1440,7 +1477,6 @@ async fn resolve_via_innertube_race(
                         req = req.header("X-Goog-Visitor-Id", vd);
                     }
                     let res = req.send().await.ok()?;
-                    let status = res.status().as_u16() as i32;
                     let dns_tls_ms = t0.elapsed().as_millis() as i64;
                     if !res.status().is_success() {
                         return None;
@@ -1450,26 +1486,29 @@ async fn resolve_via_innertube_race(
                         let status_str = st.get("status").and_then(|s| s.as_str()).unwrap_or("");
                         if !status_str.is_empty() && !status_str.eq_ignore_ascii_case("OK") {
                             if status_str.eq_ignore_ascii_case("LOGIN_REQUIRED") {
-                                mark_profile_blocked(prof_name, Duration::from_secs(600)).await;
+                                // LOGIN_REQUIRED may concern one video or network route.
+                                // Never disable this client for the whole library.
+                                mark_profile_blocked(&block_key, Duration::from_secs(15)).await;
                             }
                             return None;
                         }
                     }
                     let (url, is_opus) = extract_best_audio_stream(&val, prefer_opus)?;
                     // Verify stream accepts reads past YouTube's 1 MiB wall (mpv rejects capped URLs with HTTP 403!)
-                    let (probe_code, _) = probe_stream_playable(&url, prof_ua, &p_check).await;
-                    if probe_code == 403 || probe_code == 401 || probe_code == 410 {
+                    let (probe_code, probe_ms) = probe_stream_playable(&url, prof_ua, &p_check).await;
+                    if !(200..300).contains(&probe_code) {
                         return None;
                     }
-                    Some((
+                    Some(ResolvedYtStream {
                         url,
-                        prof_ua.to_string(),
-                        is_direct,
-                        prof_name.to_string(),
+                        ua: prof_ua.to_string(),
+                        playback_proxy: crate::config::mpv_proxy_arg(&p_check),
+                        profile: prof_name.to_string(),
                         is_opus,
                         dns_tls_ms,
-                        if probe_code > 0 { probe_code } else { status },
-                    ))
+                        probe_ms,
+                        http_status: probe_code,
+                    })
                 });
             }
         }
@@ -1488,10 +1527,10 @@ async fn resolve_via_innertube(
     video_id: &str,
     proxy: &ProxyConfig,
     start_idx: usize,
-) -> Option<(String, String, bool)> {
+) -> Option<(String, String, Option<String>)> {
     resolve_via_innertube_race(video_id, proxy, start_idx, true)
         .await
-        .map(|(u, ua, d, _, _, _, _)| (u, ua, d))
+        .map(|r| (r.url, r.ua, r.playback_proxy))
 }
 
 #[allow(dead_code)]
@@ -1501,14 +1540,6 @@ pub async fn resolve_via_innertube_only(
 ) -> Option<(String, String, Option<String>)> {
     resolve_via_innertube(video_id, proxy, 0)
         .await
-        .map(|(u, ua, is_direct)| {
-            let pb_proxy = if is_direct {
-                None
-            } else {
-                crate::config::mpv_proxy_arg(proxy)
-            };
-            (u, ua, pb_proxy)
-        })
 }
 
 pub async fn resolve_stream_detailed(
@@ -1518,40 +1549,14 @@ pub async fn resolve_stream_detailed(
     start_idx: usize,
 ) -> anyhow::Result<ResolvedYtStream> {
     // 1. Parallel InnerTube race first (fast path matching Android)
-    if let Some((url, ua, is_direct, profile, is_opus, dns_tls_ms, http_status)) =
-        resolve_via_innertube_race(video_id, proxy, start_idx, prefer_opus).await
-    {
-        let playback_proxy = if is_direct {
-            Some(String::new())
-        } else {
-            crate::config::mpv_proxy_arg(proxy)
-                .or_else(crate::warp_manager::warp_http_bridge_url)
-        };
-        return Ok(ResolvedYtStream {
-            url,
-            ua,
-            playback_proxy,
-            profile,
-            is_opus,
-            dns_tls_ms,
-            http_status,
-        });
+    if let Some(resolved) = resolve_via_innertube_race(video_id, proxy, start_idx, prefer_opus).await {
+        return Ok(resolved);
     }
 
-    // 2. Desktop reliable fallback: yt-dlp (handles visitorData / VISIONOS / n-sig cleanly when InnerTube hits 1MB 403)
+    // Validate before returning so playback, retries and prefetch share the same checks.
     #[cfg(not(target_os = "android"))]
-    {
-        if let Some((url, ua, px)) = resolve_via_ytdlp(video_id, proxy).await {
-            return Ok(ResolvedYtStream {
-                url,
-                ua,
-                playback_proxy: px,
-                profile: "YTDLP".to_string(),
-                is_opus: false,
-                dns_tls_ms: -1,
-                http_status: -1,
-            });
-        }
+    if let Some(stream) = resolve_via_ytdlp(video_id, proxy).await {
+        return Ok(stream);
     }
 
     // 3. Piped / Invidious fallback
@@ -1562,6 +1567,7 @@ pub async fn resolve_stream_detailed(
             playback_proxy: crate::config::mpv_proxy_arg(proxy),
             profile: "FALLBACK".to_string(),
             is_opus: false,
+            probe_ms: -1,
             dns_tls_ms: -1,
             http_status: -1,
         });
@@ -1580,10 +1586,38 @@ pub async fn resolve_stream_with_route(
 }
 
 #[cfg(not(target_os = "android"))]
+async fn checked_ytdlp_stream(
+    url: &str,
+    ua: String,
+    playback_proxy: Option<String>,
+    proxy: &ProxyConfig,
+) -> Option<ResolvedYtStream> {
+    let route = crate::proxy_cfg_for_playback(playback_proxy.as_deref(), proxy);
+    let (http_status, probe_ms) = probe_stream_playable(url, &ua, &route).await;
+    if !(200..300).contains(&http_status) {
+        eprintln!(
+            "YT_PERF profile=YTDLP route={:?} http_status={http_status} probe_ms={probe_ms} action=try_next",
+            route.mode
+        );
+        return None;
+    }
+    Some(ResolvedYtStream {
+        url: url.to_owned(),
+        ua,
+        playback_proxy,
+        profile: "YTDLP".into(),
+        is_opus: false,
+        probe_ms,
+        dns_tls_ms: -1,
+        http_status,
+    })
+}
+
+#[cfg(not(target_os = "android"))]
 async fn resolve_via_ytdlp(
     video_id: &str,
     proxy: &ProxyConfig,
-) -> Option<(String, String, Option<String>)> {
+) -> Option<ResolvedYtStream> {
     let yt_url = format!("https://music.youtube.com/watch?v={video_id}");
     let ytdlp_bin = crate::config::resolve_tool_bin("yt-dlp");
     let mut proxy_attempts: Vec<Option<String>> = Vec::new();
@@ -1593,10 +1627,10 @@ async fn resolve_via_ytdlp(
                 proxy_attempts.push(Some(p));
             }
             // Fallback directly via active VPN/network interface
-            proxy_attempts.push(None);
+            proxy_attempts.push(Some(String::new()));
         }
         _ => {
-            proxy_attempts.push(crate::config::mpv_proxy_arg(proxy).filter(|s| !s.is_empty()));
+            proxy_attempts.push(crate::config::mpv_proxy_arg(proxy));
         }
     }
 
@@ -1638,7 +1672,11 @@ async fn resolve_via_ytdlp(
                         .filter(|s| !s.is_empty() && *s != "NA")
                         .unwrap_or(YT_UA)
                         .to_string();
-                    return Some((stream_url.trim().to_string(), ua, p_opt));
+                    if let Some(stream) =
+                        checked_ytdlp_stream(stream_url.trim(), ua, p_opt, proxy).await
+                    {
+                        return Some(stream);
+                    }
                 }
             }
         }
@@ -1734,8 +1772,8 @@ pub async fn resolve_stream_url_fallback(
     }
     #[cfg(not(target_os = "android"))]
     {
-        if let Some((url, ua, _)) = resolve_via_ytdlp(video_id, proxy).await {
-            return Ok((url, ua));
+        if let Some(stream) = resolve_via_ytdlp(video_id, proxy).await {
+            return Ok((stream.url, stream.ua));
         }
     }
     if let Ok(fb) = crate::yt_fallback::resolve_stream_fallback(video_id, proxy).await {
@@ -1746,7 +1784,74 @@ pub async fn resolve_stream_url_fallback(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn login_failure_is_scoped_to_video_and_route() {
+        let direct = ProxyConfig { mode: crate::models::ProxyMode::Direct, url: String::new() };
+        let custom = ProxyConfig { mode: crate::models::ProxyMode::Custom, url: "socks5h://127.0.0.1:9".into() };
+        let failed = super::profile_block_key("test_video_a", &direct, "ANDROID");
+        super::mark_profile_blocked(&failed, std::time::Duration::from_secs(15)).await;
+        assert!(super::is_profile_blocked(&failed).await);
+        assert!(!super::is_profile_blocked(&super::profile_block_key("test_video_b", &direct, "ANDROID")).await);
+        assert!(!super::is_profile_blocked(&super::profile_block_key("test_video_a", &custom, "ANDROID")).await);
+        super::clear_profile_failures().await;
+        assert!(!super::is_profile_blocked(&failed).await);
+    }
     use super::*;
+
+    #[test]
+    fn playlist_pages_preserve_order_and_duplicates_without_recommendations() {
+        let item = |n: usize| json!({"musicResponsiveListItemRenderer": {
+            "playlistItemData":{"videoId":format!("v{}", n % 250), "playlistSetVideoId": n.to_string()},
+            "flexColumns":[]
+        }});
+        let mut tracks = Vec::new();
+        let first = json!({"musicPlaylistShelfRenderer": {
+            "contents": (0..200).map(item).collect::<Vec<_>>(),
+            "continuations": [{"nextContinuationData":{"continuation":"page2"}}]
+        }, "other":item(555)});
+        assert_eq!(append_playlist_page(&first, &mut tracks).as_deref(), Some("page2"));
+        let second = json!({"appendContinuationItemsAction":{
+            "continuationItems":(200..300).map(item).collect::<Vec<_>>()
+        }});
+        assert!(append_playlist_page(&second, &mut tracks).is_none());
+        assert_eq!(tracks.len(), 300);
+        assert_eq!(tracks[250].id, tracks[0].id);
+        assert_eq!(tracks[299].access_key.as_deref(), Some("299"));
+    }
+
+    #[cfg(not(target_os = "android"))]
+    #[tokio::test]
+    async fn ytdlp_skips_forbidden_url_and_accepts_next_candidate() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for status in ["403 Forbidden", "206 Partial Content"] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut buf = [0; 2048];
+                let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0);
+                let reply = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let proxy = ProxyConfig::default();
+        for path in ["denied", "valid"] {
+            let url = format!("{base}/{path}");
+            let candidate = checked_ytdlp_stream(&url, YT_UA.into(), Some(String::new()), &proxy).await;
+            if path == "denied" {
+                assert!(candidate.is_none());
+            } else {
+                let stream = candidate.unwrap();
+                assert_eq!(stream.url, url);
+                assert_eq!(stream.http_status, 206);
+            }
+        }
+        server.await.unwrap();
+    }
 
     #[test]
     fn extract_best_audio_url_prefers_highest_bitrate() {

@@ -1,6 +1,6 @@
 [package]
 name = "scoutdeck"
-version = "2.1.1"
+version = "2.1.2"
 description = "Seamless unified music player for VK Music and YouTube Music"
 authors = ["littlescout"]
 edition = "2021"
@@ -35,3 +35,4 @@ tar = "0.4"
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "4", default-features = false, features = ["tokio"] }
 ksni = "0.2"
+libc = "0.2"

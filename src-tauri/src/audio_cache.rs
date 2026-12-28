@@ -372,18 +372,20 @@ fn offline_playlists_path() -> PathBuf {
     tracks_cache_dir().join("offline_playlists.json")
 }
 
-pub fn get_offline_playlists() -> Vec<OfflinePlaylist> {
-    let path = offline_playlists_path();
-    let Ok(raw) = fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str::<Vec<OfflinePlaylist>>(&raw).unwrap_or_default()
+pub fn get_offline_playlists() -> anyhow::Result<Vec<OfflinePlaylist>> {
+    match fs::read(offline_playlists_path()) {
+        Ok(raw) => Ok(serde_json::from_slice(&raw)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn save_offline_playlist(playlist: Playlist, tracks: Vec<Track>) -> anyhow::Result<()> {
     let dir = tracks_cache_dir();
     fs::create_dir_all(&dir)?;
-    let mut list = get_offline_playlists();
+    let path = offline_playlists_path();
+    let _lock = crate::smart_playlists::lock_store(&path)?;
+    let mut list = get_offline_playlists()?;
     let clean_tracks: Vec<Track> = tracks
         .into_iter()
         .map(|mut t| {
@@ -395,7 +397,8 @@ pub fn save_offline_playlist(playlist: Playlist, tracks: Vec<Track>) -> anyhow::
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    list.retain(|item| item.playlist.id != playlist.id);
+    list.retain(|item| item.playlist.id != playlist.id || item.playlist.source != playlist.source
+        || item.playlist.owner_id != playlist.owner_id);
     list.insert(
         0,
         OfflinePlaylist {
@@ -405,21 +408,24 @@ pub fn save_offline_playlist(playlist: Playlist, tracks: Vec<Track>) -> anyhow::
         },
     );
     let json = serde_json::to_string_pretty(&list)?;
-    fs::write(offline_playlists_path(), json)?;
+    crate::smart_playlists::atomic_write(&path, &json)?;
     Ok(())
 }
 
-pub fn remove_offline_playlist(playlist_id: &str) -> anyhow::Result<bool> {
-    let mut list = get_offline_playlists();
+pub fn remove_offline_playlist(playlist: &Playlist) -> anyhow::Result<bool> {
+    let path = offline_playlists_path();
+    let _lock = crate::smart_playlists::lock_store(&path)?;
+    let mut list = get_offline_playlists()?;
     let before = list.len();
-    list.retain(|item| item.playlist.id != playlist_id);
+    list.retain(|item| item.playlist.id != playlist.id || item.playlist.source != playlist.source
+        || item.playlist.owner_id != playlist.owner_id);
     if list.len() == before {
         return Ok(false);
     }
     let dir = tracks_cache_dir();
     fs::create_dir_all(&dir)?;
     let json = serde_json::to_string_pretty(&list)?;
-    fs::write(offline_playlists_path(), json)?;
+    crate::smart_playlists::atomic_write(&path, &json)?;
     Ok(true)
 }
 

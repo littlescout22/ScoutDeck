@@ -29,6 +29,13 @@ pub enum MprisCommand {
 }
 
 #[cfg(target_os = "linux")]
+fn track_path(id: &str) -> String {
+    let safe_id: String = id.chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
+    format!("/org/mpris/MediaPlayer2/track/{safe_id}")
+}
+
+#[cfg(target_os = "linux")]
 struct MediaPlayer2Root {
     cmd_tx: mpsc::UnboundedSender<MprisCommand>,
 }
@@ -66,7 +73,7 @@ impl MediaPlayer2Root {
 
     #[zbus(property)]
     fn desktop_entry(&self) -> &str {
-        "unimusic"
+        "scoutdeck"
     }
 
     #[zbus(property)]
@@ -117,7 +124,10 @@ impl MediaPlayer2Player {
         let _ = self.cmd_tx.send(MprisCommand::SeekOffset(offset));
     }
 
-    fn set_position(&self, _track_id: ObjectPath<'_>, position: i64) {
+    async fn set_position(&self, track_id: ObjectPath<'_>, position: i64) {
+        let snap = self.snapshot.read().await;
+        let Some(track) = &snap.current_track else { return; };
+        if track_id.as_str() != track_path(&track.id) || position < 0 { return; }
         let _ = self.cmd_tx.send(MprisCommand::SetPosition(position));
     }
 
@@ -126,7 +136,7 @@ impl MediaPlayer2Player {
         let snap = self.snapshot.read().await;
         if snap.current_track.is_none() {
             "Stopped".to_string()
-        } else if snap.is_playing {
+        } else if snap.wants_playback {
             "Playing".to_string()
         } else {
             "Paused".to_string()
@@ -138,12 +148,7 @@ impl MediaPlayer2Player {
         let snap = self.snapshot.read().await;
         let mut map: HashMap<String, Value<'static>> = HashMap::new();
         if let Some(track) = &snap.current_track {
-            let safe_id: String = track
-                .id
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect();
-            let obj_path = format!("/org/mpris/MediaPlayer2/track/{safe_id}");
+            let obj_path = track_path(&track.id);
             if let Ok(p) = ObjectPath::try_from(obj_path) {
                 map.insert("mpris:trackid".into(), Value::ObjectPath(p.into_owned()));
             }

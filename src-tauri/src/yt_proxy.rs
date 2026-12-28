@@ -28,6 +28,8 @@ fn targets_store() -> &'static RwLock<HashMap<String, ProxyTarget>> {
 }
 
 pub async fn ensure_started() -> anyhow::Result<u16> {
+    static START: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let _guard = START.lock().await;
     let existing = PORT.load(Ordering::Relaxed);
     if existing != 0 {
         return Ok(existing);
@@ -65,8 +67,10 @@ pub async fn register_stream(
     {
         let mut store = targets_store().write().await;
         store.retain(|_, v| v.created_at.elapsed().as_secs() < ENTRY_TTL_SECS);
-        if store.len() > 64 {
-            store.clear();
+        if store.len() >= 64 {
+            if let Some(oldest) = store.iter().min_by_key(|(_, v)| v.created_at).map(|(id, _)| id.clone()) {
+                store.remove(&oldest);
+            }
         }
         store.insert(
             id.clone(),
@@ -123,7 +127,10 @@ async fn fetch_chunk_with_retry(
                 .header("Referer", "https://music.youtube.com/");
         }
         match tokio::time::timeout(Duration::from_secs(8), req.send()).await {
-            Ok(Ok(resp)) if resp.status().is_success() || resp.status().as_u16() == 206 => {
+            Ok(Ok(resp)) if resp.status().is_success() => {
+                if start > 0 && resp.status().as_u16() != 206 {
+                    anyhow::bail!("upstream ignored byte range");
+                }
                 return Ok(resp);
             }
             Ok(Ok(resp)) => {
@@ -153,7 +160,7 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 512];
     let header_end = loop {
-        let n = sock.read(&mut tmp).await?;
+        let n = tokio::time::timeout(Duration::from_secs(5), sock.read(&mut tmp)).await??;
         if n == 0 {
             return Ok(());
         }
@@ -190,8 +197,8 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
     let req_range = parse_range_header(&req_str);
     let start_pos = req_range.map(|(s, _)| s).unwrap_or(0);
     let first_end = match req_range.and_then(|(_, e)| e) {
-        Some(e) => e.min(start_pos + CHUNK_BYTES - 1),
-        None => start_pos + CHUNK_BYTES - 1,
+        Some(e) => e.min(start_pos.saturating_add(CHUNK_BYTES - 1)),
+        None => start_pos.saturating_add(CHUNK_BYTES - 1),
     };
 
     let first_resp = match fetch_chunk_with_retry(&client, &target, start_pos, first_end).await {
@@ -259,15 +266,20 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
     let mut cur_pos = start_pos;
     let mut resp = first_resp;
     loop {
+        let before = cur_pos;
         while let Some(chunk) = resp.chunk().await? {
             if chunk.is_empty() {
                 continue;
             }
-            if sock.write_all(&chunk).await.is_err() {
+            let remaining = resp_end.saturating_sub(cur_pos).saturating_add(1);
+            let chunk = &chunk[..chunk.len().min(remaining as usize)];
+            if sock.write_all(chunk).await.is_err() {
                 return Ok(());
             }
             cur_pos = cur_pos.saturating_add(chunk.len() as u64);
+            if cur_pos > resp_end { break; }
         }
+        if cur_pos == before { break; }
         if let Some(tot) = total_len {
             if cur_pos >= tot || cur_pos > resp_end {
                 break;
@@ -276,8 +288,8 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
             break;
         }
         let next_end = match total_len {
-            Some(tot) => (cur_pos + CHUNK_BYTES - 1).min(tot.saturating_sub(1)).min(resp_end),
-            None => (cur_pos + CHUNK_BYTES - 1).min(resp_end),
+            Some(tot) => (cur_pos.saturating_add(CHUNK_BYTES - 1)).min(tot.saturating_sub(1)).min(resp_end),
+            None => (cur_pos.saturating_add(CHUNK_BYTES - 1)).min(resp_end),
         };
         if next_end < cur_pos {
             break;

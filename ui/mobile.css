@@ -613,7 +613,7 @@
 
   html.is-android[data-theme] .mobile-track-more,
   html.is-android[data-theme] .track-row .track-remove-btn,
-  html.is-android[data-theme] .track-row .track-remove-yt-btn {
+  html.is-android[data-theme] .track-row .track-remove-pl-btn {
     display: inline-flex !important;
     align-items: center;
     justify-content: center;

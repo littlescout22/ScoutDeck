@@ -43,13 +43,13 @@ pub fn build_mpv_af_filter(bands: &[f64], normalize: bool) -> String {
 
 pub enum MpvCmd {
     Load {
+        generation: u64,
+        paused: bool,
         url: String,
         proxy: Option<String>,
         user_agent: Option<String>,
     },
     SetPause(bool),
-    FadePause(bool),
-    FadeOutForSwitch,
     Seek(f64),
     SetVolume(f64),
     SetAf {
@@ -88,14 +88,13 @@ pub enum PlayerEvent {
 pub struct MpvEngine {
     cmd_tx: mpsc::UnboundedSender<MpvCmd>,
     _child: Arc<Mutex<Option<Child>>>,
-    child_pid: Option<u32>,
     #[cfg(unix)]
     socket_path: PathBuf,
 }
 
 #[cfg(not(target_os = "android"))]
 impl MpvEngine {
-    pub fn start(event_tx: mpsc::UnboundedSender<PlayerEvent>) -> anyhow::Result<Self> {
+    pub fn start(event_tx: mpsc::UnboundedSender<(u64, PlayerEvent)>) -> anyhow::Result<Self> {
         let pid = std::process::id();
         #[cfg(unix)]
         let socket_path = std::env::temp_dir().join(format!("unimusic-mpv-{pid}.sock"));
@@ -131,8 +130,21 @@ impl MpvEngine {
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
+        #[cfg(target_os = "linux")]
+        // SAFETY: only async-signal-safe syscalls between fork and exec. Check
+        // for parent death in the small window before PR_SET_PDEATHSIG too.
+        unsafe {
+            cmd.pre_exec(move || {
+                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::getppid() != pid as libc::pid_t {
+                    return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                }
+                Ok(())
+            });
+        }
         let child = cmd.spawn()?;
-        let child_pid = child.id();
 
         let child_arc = Arc::new(Mutex::new(Some(child)));
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<MpvCmd>();
@@ -188,17 +200,19 @@ impl MpvEngine {
             }
 
             let mut last_pos_sent = -1.0_f64;
-            let mut target_volume = 85.0_f64;
-            let mut is_paused_now = true;
+            // mpv delivers start-file in loadfile order. Keep the old generation
+            // until that boundary, including events already queued on the socket.
+            let mut pending = std::collections::VecDeque::new();
+            let mut active_gen = 0;
             let mut audio_started_sent = false;
             loop {
                 tokio::select! {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
-                            MpvCmd::Load { url, proxy, user_agent } => {
-                                audio_started_sent = false;
+                            MpvCmd::Load { generation, paused, url, proxy, user_agent } => {
+                                pending.push_back(generation);
                                 let p_val = proxy.unwrap_or_default();
-                                eprintln!("[mpv] load host={} proxy={:?}", url.split('/').nth(2).unwrap_or("local"), p_val);
+                                eprintln!("[mpv] load generation={generation} proxied={}", !p_val.is_empty());
                                 let c = json!({"command": ["set_property", "http-proxy", p_val]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                                 let ua_val = user_agent.unwrap_or_else(|| "mpv".to_string());
@@ -211,74 +225,21 @@ impl MpvEngine {
                                 };
                                 let c_hdr = json!({"command": ["set_property", "http-header-fields", headers]}).to_string() + "\n";
                                 let _ = writer.write_all(c_hdr.as_bytes()).await;
-                                // Start at gentle fade-in floor
-                                let c_v0 = json!({"command": ["set_property", "volume", 0.0]}).to_string() + "\n";
-                                let _ = writer.write_all(c_v0.as_bytes()).await;
-                                let _ = event_tx.send(PlayerEvent::AudioBitrate(None));
-                                let _ = event_tx.send(PlayerEvent::AudioCodec(None));
                                 let load = json!({"command": ["loadfile", url, "replace"]}).to_string() + "\n";
                                 let _ = writer.write_all(load.as_bytes()).await;
-                                let unpause = json!({"command": ["set_property", "pause", false]}).to_string() + "\n";
-                                let _ = writer.write_all(unpause.as_bytes()).await;
-                                is_paused_now = false;
-                                // Smooth fade-in to target volume (~160ms)
-                                for step in 1..=5 {
-                                    let v = target_volume * (step as f64 / 5.0);
-                                    let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
-                                    let _ = writer.write_all(cv.as_bytes()).await;
-                                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
-                                }
+                                let pause = json!({"command": ["set_property", "pause", paused]}).to_string() + "\n";
+                                let _ = writer.write_all(pause.as_bytes()).await;
                             }
                             MpvCmd::SetPause(p) => {
-                                is_paused_now = p;
-                                let cv = json!({"command": ["set_property", "volume", target_volume]}).to_string() + "\n";
-                                let _ = writer.write_all(cv.as_bytes()).await;
                                 let c = json!({"command": ["set_property", "pause", p]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
-                            }
-                            MpvCmd::FadePause(p) => {
-                                if p {
-                                    for step in (0..5).rev() {
-                                        let v = target_volume * (step as f64 / 5.0);
-                                        let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
-                                        let _ = writer.write_all(cv.as_bytes()).await;
-                                        tokio::time::sleep(std::time::Duration::from_millis(28)).await;
-                                    }
-                                    let c = json!({"command": ["set_property", "pause", true]}).to_string() + "\n";
-                                    let _ = writer.write_all(c.as_bytes()).await;
-                                    let cv = json!({"command": ["set_property", "volume", target_volume]}).to_string() + "\n";
-                                    let _ = writer.write_all(cv.as_bytes()).await;
-                                    is_paused_now = true;
-                                } else {
-                                    let cv0 = json!({"command": ["set_property", "volume", 0.0]}).to_string() + "\n";
-                                    let _ = writer.write_all(cv0.as_bytes()).await;
-                                    let c = json!({"command": ["set_property", "pause", false]}).to_string() + "\n";
-                                    let _ = writer.write_all(c.as_bytes()).await;
-                                    is_paused_now = false;
-                                    for step in 1..=5 {
-                                        let v = target_volume * (step as f64 / 5.0);
-                                        let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
-                                        let _ = writer.write_all(cv.as_bytes()).await;
-                                        tokio::time::sleep(std::time::Duration::from_millis(28)).await;
-                                    }
-                                }
-                            }
-                            MpvCmd::FadeOutForSwitch => {
-                                if !is_paused_now {
-                                    for step in (0..4).rev() {
-                                        let v = target_volume * (step as f64 / 4.0);
-                                        let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
-                                        let _ = writer.write_all(cv.as_bytes()).await;
-                                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                                    }
-                                }
                             }
                             MpvCmd::Seek(pos) => {
                                 let c = json!({"command": ["seek", pos, "absolute"]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
                             MpvCmd::SetVolume(vol) => {
-                                target_volume = vol.clamp(0.0, 100.0);
+                                let target_volume = vol.clamp(0.0, 100.0);
                                 let c = json!({"command": ["set_property", "volume", target_volume]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
@@ -290,7 +251,7 @@ impl MpvEngine {
                             MpvCmd::SetMetadata { .. } => {}
                             MpvCmd::Stop => {
                                 audio_started_sent = false;
-                                is_paused_now = true;
+                                active_gen = 0;
                                 let c = json!({"command": ["stop"]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
@@ -301,14 +262,25 @@ impl MpvEngine {
                             }
                         }
                     }
-                    Ok(Some(line)) = lines.next_line() => {
+                    line = lines.next_line() => {
+                        let Ok(Some(line)) = line else {
+                            let _ = event_tx.send((active_gen, PlayerEvent::Error("Соединение с mpv потеряно".into())));
+                            break;
+                        };
                         if let Ok(val) = serde_json::from_str::<Value>(&line) {
                             if let Some(ev) = val.get("event").and_then(|v| v.as_str()) {
                                 match ev {
+                                    "start-file" => {
+                                        if let Some(generation) = pending.pop_front() {
+                                            active_gen = generation;
+                                        }
+                                        last_pos_sent = -1.0;
+                                        audio_started_sent = false;
+                                    }
                                     "playback-restart" => {
                                         if !audio_started_sent {
                                             audio_started_sent = true;
-                                            let _ = event_tx.send(PlayerEvent::AudioStarted);
+                                            let _ = event_tx.send((active_gen, PlayerEvent::AudioStarted));
                                         }
                                     }
                                     "property-change" => {
@@ -318,28 +290,27 @@ impl MpvEngine {
                                                 if let Some(t) = val.get("data").and_then(|v| v.as_f64()) {
                                                     if !audio_started_sent && t > 0.02 {
                                                         audio_started_sent = true;
-                                                        let _ = event_tx.send(PlayerEvent::AudioStarted);
+                                                        let _ = event_tx.send((active_gen, PlayerEvent::AudioStarted));
                                                     }
                                                     if (t - last_pos_sent).abs() >= 0.45 {
                                                         last_pos_sent = t;
-                                                        let _ = event_tx.send(PlayerEvent::Position(t));
+                                                        let _ = event_tx.send((active_gen, PlayerEvent::Position(t)));
                                                     }
                                                 }
                                             }
                                             "duration" => {
                                                 if let Some(d) = val.get("data").and_then(|v| v.as_f64()) {
-                                                    let _ = event_tx.send(PlayerEvent::Duration(d));
+                                                    let _ = event_tx.send((active_gen, PlayerEvent::Duration(d)));
                                                 }
                                             }
                                             "pause" => {
                                                 if let Some(p) = val.get("data").and_then(|v| v.as_bool()) {
-                                                    is_paused_now = p;
-                                                    let _ = event_tx.send(PlayerEvent::Paused(p));
+                                                    let _ = event_tx.send((active_gen, PlayerEvent::Paused(p)));
                                                 }
                                             }
                                             "paused-for-cache" => {
                                                 if let Some(b) = val.get("data").and_then(|v| v.as_bool()) {
-                                                    let _ = event_tx.send(PlayerEvent::Buffering(b));
+                                                    let _ = event_tx.send((active_gen, PlayerEvent::Buffering(b)));
                                                 }
                                             }
                                             "audio-bitrate" => {
@@ -348,7 +319,7 @@ impl MpvEngine {
                                                     .and_then(|v| v.as_f64())
                                                     .map(|bps| (bps / 1000.0).round() as u32)
                                                     .filter(|&k| k > 0);
-                                                let _ = event_tx.send(PlayerEvent::AudioBitrate(kbps));
+                                                let _ = event_tx.send((active_gen, PlayerEvent::AudioBitrate(kbps)));
                                             }
                                             "audio-codec-name" => {
                                                 let codec = val
@@ -356,7 +327,7 @@ impl MpvEngine {
                                                     .and_then(|v| v.as_str())
                                                     .map(|s| s.trim().to_uppercase())
                                                     .filter(|s| !s.is_empty());
-                                                let _ = event_tx.send(PlayerEvent::AudioCodec(codec));
+                                                let _ = event_tx.send((active_gen, PlayerEvent::AudioCodec(codec)));
                                             }
                                             _ => {}
                                         }
@@ -367,13 +338,13 @@ impl MpvEngine {
                                             eprintln!("[mpv] end-file: {line}");
                                         }
                                         if reason == "eof" {
-                                            let _ = event_tx.send(PlayerEvent::TrackEnded);
+                                            let _ = event_tx.send((active_gen, PlayerEvent::TrackEnded));
                                         } else if reason == "error" {
                                             let f_err = val
                                                 .get("file_error")
                                                 .and_then(|v| v.as_str())
                                                 .unwrap_or("Ошибка воспроизведения потока");
-                                            let _ = event_tx.send(PlayerEvent::Error(format!("mpv: {f_err}")));
+                                            let _ = event_tx.send((active_gen, PlayerEvent::Error(format!("mpv: {f_err}"))));
                                         }
                                     }
                                     _ => {}
@@ -389,10 +360,13 @@ impl MpvEngine {
         Ok(Self {
             cmd_tx,
             _child: child_arc,
-            child_pid,
             #[cfg(unix)]
             socket_path,
         })
+    }
+
+    pub fn available(&self) -> bool {
+        !self.cmd_tx.is_closed()
     }
 
     pub fn send(&self, cmd: MpvCmd) {
@@ -406,22 +380,8 @@ impl MpvEngine {
                 let _ = ch.start_kill();
             }
         }
-        if let Some(pid) = self.child_pid {
-            #[cfg(windows)]
-            {
-                use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("taskkill")
-                    .args(["/F", "/PID", &pid.to_string()])
-                    .creation_flags(0x08000000)
-                    .spawn();
-            }
-            #[cfg(unix)]
-            {
-                let _ = std::process::Command::new("kill")
-                    .args(["-KILL", &pid.to_string()])
-                    .spawn();
-            }
-        }
+        #[cfg(unix)]
+        let _ = std::fs::remove_file(&self.socket_path);
     }
 }
 
@@ -429,8 +389,6 @@ impl MpvEngine {
 impl Drop for MpvEngine {
     fn drop(&mut self) {
         self.force_kill();
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&self.socket_path);
     }
 }
 
@@ -457,7 +415,7 @@ pub struct MpvEngine {
 impl MpvEngine {
     pub fn start_android(
         handle: tauri::plugin::PluginHandle<tauri::Wry>,
-        event_tx: mpsc::UnboundedSender<PlayerEvent>,
+        event_tx: mpsc::UnboundedSender<(u64, PlayerEvent)>,
         mpris_tx: mpsc::UnboundedSender<crate::mpris::MprisCommand>,
     ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<MpvCmd>();
@@ -469,22 +427,28 @@ impl MpvEngine {
             let mut last_paused: Option<bool> = None;
             let mut last_buf: Option<bool> = None;
             let mut was_ended = false;
+            let mut active_gen = 0;
 
             loop {
                 tokio::select! {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
-                            MpvCmd::Load { url, proxy, user_agent } => {
+                            MpvCmd::Load { generation, paused, url, proxy, user_agent } => {
+                                active_gen = generation;
+                                last_buf = None;
+                                last_paused = None;
                                 was_ended = false;
                                 let _ = handle.run_mobile_plugin::<Value>(
                                     "load",
                                     json!({ "url": url, "proxy": proxy, "userAgent": user_agent }),
                                 );
+                                if paused {
+                                    let _ = handle.run_mobile_plugin::<Value>("setPause", json!({ "paused": true }));
+                                }
                             }
-                            MpvCmd::SetPause(p) | MpvCmd::FadePause(p) => {
+                            MpvCmd::SetPause(p) => {
                                 let _ = handle.run_mobile_plugin::<Value>("setPause", json!({ "paused": p }));
                             }
-                            MpvCmd::FadeOutForSwitch => {}
                             MpvCmd::Seek(pos) => {
                                 let _ = handle.run_mobile_plugin::<Value>("seek", json!({ "position": pos }));
                             }
@@ -512,28 +476,28 @@ impl MpvEngine {
                         if let Ok(st) = handle.run_mobile_plugin::<AndroidPlayerState>("getState", json!({})) {
                             if (st.position - last_pos).abs() >= 0.35 {
                                 last_pos = st.position;
-                                let _ = event_tx.send(PlayerEvent::Position(st.position));
+                                let _ = event_tx.send((active_gen, PlayerEvent::Position(st.position)));
                             }
                             if st.duration > 0.0 && (st.duration - last_dur).abs() >= 0.5 {
                                 last_dur = st.duration;
-                                let _ = event_tx.send(PlayerEvent::Duration(st.duration));
+                                let _ = event_tx.send((active_gen, PlayerEvent::Duration(st.duration)));
                             }
                             if last_paused != Some(st.paused) {
                                 last_paused = Some(st.paused);
-                                let _ = event_tx.send(PlayerEvent::Paused(st.paused));
+                                let _ = event_tx.send((active_gen, PlayerEvent::Paused(st.paused)));
                             }
                             if last_buf != Some(st.buffering) {
                                 last_buf = Some(st.buffering);
-                                let _ = event_tx.send(PlayerEvent::Buffering(st.buffering));
+                                let _ = event_tx.send((active_gen, PlayerEvent::Buffering(st.buffering)));
                             }
                             if st.ended && !was_ended {
                                 was_ended = true;
-                                let _ = event_tx.send(PlayerEvent::TrackEnded);
+                                let _ = event_tx.send((active_gen, PlayerEvent::TrackEnded));
                             } else if !st.ended {
                                 was_ended = false;
                             }
                             if let Some(err) = st.error.filter(|s| !s.is_empty()) {
-                                let _ = event_tx.send(PlayerEvent::Error(err));
+                                let _ = event_tx.send((active_gen, PlayerEvent::Error(err)));
                             }
                             if let Some(act) = st.pending_action.as_deref() {
                                 use crate::mpris::MprisCommand;
@@ -553,6 +517,10 @@ impl MpvEngine {
         });
 
         Self { cmd_tx }
+    }
+
+    pub fn available(&self) -> bool {
+        !self.cmd_tx.is_closed()
     }
 
     pub fn send(&self, cmd: MpvCmd) {
@@ -578,6 +546,11 @@ impl ShuffleState {
             self.played_history.push(cid.to_string());
         }
         self.rebuild_upcoming(queue, current_id);
+    }
+
+    pub fn prioritize(&mut self, id: &str) {
+        self.upcoming_ids.retain(|entry| entry != id);
+        self.upcoming_ids.insert(0, id.to_owned());
     }
 
     pub fn record_played(&mut self, track_id: &str) {
@@ -779,6 +752,17 @@ mod tests {
             owner_id: None,
             access_key: None,
         }
+    }
+
+    #[test]
+    fn play_next_overrides_shuffle_once() {
+        let queue = vec![dummy_track("a"), dummy_track("b"), dummy_track("c")];
+        let mut sh = ShuffleState::default();
+        sh.reset_with_current(&queue, Some("a"));
+        sh.prioritize("c");
+        assert_eq!(sh.peek_next(&queue, 0, RepeatMode::Off), Some(2));
+        assert_eq!(sh.pick_next(&queue, 0, RepeatMode::Off), Some(2));
+        assert_eq!(sh.pick_next(&queue, 2, RepeatMode::Off), Some(1));
     }
 
     #[test]

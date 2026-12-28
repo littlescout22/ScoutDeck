@@ -377,7 +377,10 @@ impl WarpManager {
             live_inv.len()
         );
         self.push_log(app, format!("[fallback] Активен {msg}"));
-        self.set_status(app, "fallback", msg).await;
+        let usable = verify_youtube_through_proxy(&format!("http://127.0.0.1:{frag_port}")).await
+            || !live_piped.is_empty() || !live_inv.is_empty();
+        self.set_status(app, if usable { "fallback" } else { "error" },
+            if usable { msg } else { format!("Нет доступного канала. Проверьте сеть или укажите свой прокси. {msg}") }).await;
         Ok(None)
     }
 
@@ -480,117 +483,15 @@ impl WarpManager {
 
         let mut attempts: Vec<(&str, WarpSavedProfile)> = Vec::new();
         if let Some(sp) = saved_profile {
-            attempts.push(("Сохранённый профиль", sp.clone()));
+            let mut profile = sp.clone();
+            profile.insecure = false;
+            attempts.push(("Сохранённый профиль", profile));
         }
+        // Try both transports before alternate endpoints. Keep endpoint authentication enabled.
         let standard = [
-            (
-                "HTTP/2 (дефолт)",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: None,
-                    endpoint: None,
-                    insecure: false,
-                },
-            ),
-            (
-                "HTTP/2 + SNI www.cloudflare.com",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("www.cloudflare.com".to_string()),
-                    endpoint: None,
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + SNI speed.cloudflare.com",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("speed.cloudflare.com".to_string()),
-                    endpoint: None,
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 162.159.195.1",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("www.cloudflare.com".to_string()),
-                    endpoint: Some("162.159.195.1".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 162.159.195.2",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("www.cloudflare.com".to_string()),
-                    endpoint: Some("162.159.195.2".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 162.159.193.1",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("speed.cloudflare.com".to_string()),
-                    endpoint: Some("162.159.193.1".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 162.159.193.2",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("speed.cloudflare.com".to_string()),
-                    endpoint: Some("162.159.193.2".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 162.159.192.1",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: None,
-                    endpoint: Some("162.159.192.1".to_string()),
-                    insecure: false,
-                },
-            ),
-            (
-                "HTTP/2 + 104.16.132.229",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("www.cloudflare.com".to_string()),
-                    endpoint: Some("104.16.132.229".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 104.16.133.229",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("speed.cloudflare.com".to_string()),
-                    endpoint: Some("104.16.133.229".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "HTTP/2 + 172.64.155.209",
-                WarpSavedProfile {
-                    http2: true,
-                    sni: Some("www.cloudflare.com".to_string()),
-                    endpoint: Some("172.64.155.209".to_string()),
-                    insecure: true,
-                },
-            ),
-            (
-                "QUIC/HTTP3",
-                WarpSavedProfile {
-                    http2: false,
-                    sni: None,
-                    endpoint: None,
-                    insecure: false,
-                },
-            ),
+            ("HTTP/2", WarpSavedProfile { http2: true, sni: None, endpoint: None, insecure: false }),
+            ("QUIC/HTTP3", WarpSavedProfile { http2: false, sni: None, endpoint: None, insecure: false }),
+            ("HTTP/2 · резервный адрес", WarpSavedProfile { http2: true, sni: None, endpoint: Some("162.159.198.2".into()), insecure: false }),
         ];
         for (label, prof) in standard {
             if !attempts.iter().any(|(_, existing)| existing == &prof) {
@@ -604,10 +505,10 @@ impl WarpManager {
         let original_cfg = std::fs::read_to_string(&cfg_path).ok();
 
         for (label, prof) in attempts {
-            if warp_budget_start.elapsed() >= std::time::Duration::from_secs(20) {
+            if warp_budget_start.elapsed() >= std::time::Duration::from_secs(60) {
                 self.push_log(
                     app,
-                    "[warp] Бюджет времени на usque (20с) исчерпан — переход на резервный канал.",
+                    "[warp] Бюджет времени на usque (60с) исчерпан — переход на резервный канал.",
                 );
                 break;
             }
@@ -724,10 +625,10 @@ impl WarpManager {
                 });
             }
 
-            // Wait up to 3.2 seconds per attempt for slower ISPs/handshakes; fast connections break immediately
+            // Allow slow networks ten seconds for a handshake.
             let mut connected = false;
             let mut exited_early = false;
-            for _ in 0..16 {
+            for _ in 0..50 {
                 if connected_flag.load(Ordering::Relaxed) {
                     connected = true;
                     break;
@@ -775,7 +676,7 @@ impl WarpManager {
                     .map(|g| g.clone())
                     .unwrap_or_default();
                 last_err = if detail.is_empty() {
-                    format!("{label}: таймаут MASQUE (3.2с)")
+                    format!("{label}: таймаут MASQUE (10с)")
                 } else {
                     format!("{label}: таймаут MASQUE — {detail}")
                 };
@@ -804,8 +705,11 @@ impl WarpManager {
 }
 
 async fn verify_youtube_through_socks(port: u16) -> bool {
-    let proxy_url = format!("socks5h://127.0.0.1:{port}");
-    let Ok(proxy) = reqwest::Proxy::all(&proxy_url) else {
+    verify_youtube_through_proxy(&format!("socks5h://127.0.0.1:{port}")).await
+}
+
+async fn verify_youtube_through_proxy(proxy_url: &str) -> bool {
+    let Ok(proxy) = reqwest::Proxy::all(proxy_url) else {
         return false;
     };
     let Ok(client) = reqwest::Client::builder()
@@ -817,12 +721,12 @@ async fn verify_youtube_through_socks(port: u16) -> bool {
         return false;
     };
     if let Ok(resp) = client.get("https://www.youtube.com/generate_204").send().await {
-        if resp.status().as_u16() < 500 {
+        if resp.status().as_u16() == 204 {
             return true;
         }
     }
     match client.head("https://www.youtube.com").send().await {
-        Ok(resp) => resp.status().as_u16() < 500,
+        Ok(resp) => resp.status().is_success(),
         Err(_) => false,
     }
 }
@@ -1091,4 +995,26 @@ async fn download_usque(dest_path: &Path) -> anyhow::Result<()> {
     .await??;
 
     Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn blocked_proxy_is_not_reported_as_connected() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).await;
+                socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            }
+        });
+        assert!(!verify_youtube_through_proxy(&format!("http://127.0.0.1:{port}")).await);
+        tokio::time::timeout(std::time::Duration::from_secs(2), server).await.unwrap().unwrap();
+    }
 }

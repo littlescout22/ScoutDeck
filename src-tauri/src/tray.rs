@@ -5,7 +5,7 @@ use ksni::{
     MenuItem, Tray, TrayService,
 };
 #[cfg(target_os = "linux")]
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
 use tokio::sync::mpsc;
 
 #[derive(Clone, Default)]
@@ -22,12 +22,22 @@ pub struct TrayState {
 
 #[cfg(target_os = "linux")]
 struct UniMusicTray {
+    online: Arc<AtomicBool>,
     state: Arc<Mutex<TrayState>>,
     cmd_tx: mpsc::UnboundedSender<MprisCommand>,
 }
 
 #[cfg(target_os = "linux")]
 impl Tray for UniMusicTray {
+    fn watcher_online(&self) {
+        self.online.store(true, Ordering::Release);
+    }
+
+    fn watcher_offine(&self) -> bool {
+        self.online.store(false, Ordering::Release);
+        true
+    }
+
     fn id(&self) -> String {
         "scoutdeck".into()
     }
@@ -229,6 +239,7 @@ impl Tray for UniMusicTray {
 
 #[cfg(target_os = "linux")]
 pub struct TrayHandle {
+    online: Arc<AtomicBool>,
     state: Arc<Mutex<TrayState>>,
     handle: ksni::Handle<UniMusicTray>,
 }
@@ -237,13 +248,15 @@ pub struct TrayHandle {
 impl TrayHandle {
     pub fn spawn(cmd_tx: mpsc::UnboundedSender<MprisCommand>) -> Self {
         let state = Arc::new(Mutex::new(TrayState::default()));
+        let online = Arc::new(AtomicBool::new(false));
         let service = TrayService::new(UniMusicTray {
+            online: online.clone(),
             state: state.clone(),
             cmd_tx,
         });
         let handle = service.handle();
         service.spawn();
-        Self { state, handle }
+        Self { state, handle, online }
     }
 
     pub fn update(&self, new_state: TrayState) {
@@ -255,7 +268,7 @@ impl TrayHandle {
     }
 
     pub fn is_available(&self) -> bool {
-        true
+        self.online.load(Ordering::Acquire)
     }
 }
 

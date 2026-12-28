@@ -415,25 +415,39 @@ fn parse_vk_playlist(item: &Value, default_owner_id: i64) -> Option<Playlist> {
     })
 }
 
+async fn playlist_pages(
+    method: &str,
+    mut params: Vec<(&str, String)>,
+    token: &str,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Value>> {
+    let mut rows = Vec::new();
+    params.push(("count", "100".into()));
+    loop {
+        params.push(("offset", rows.len().to_string()));
+        let resp = vk_call(method, &params, token, proxy).await?;
+        params.pop();
+        let items = resp.get("items").and_then(Value::as_array)
+            .ok_or_else(|| anyhow::anyhow!("VK не вернул список для {method}"))?;
+        if items.is_empty() { break; }
+        if rows.len() >= items.len() && rows.ends_with(items) {
+            anyhow::bail!("VK повторил страницу списка");
+        }
+        rows.extend_from_slice(items);
+        let done = resp.get("count").and_then(Value::as_u64)
+            .map_or(items.len() < 100, |n| rows.len() as u64 >= n);
+        if done { break; }
+        anyhow::ensure!(rows.len() < 100_000, "Слишком большой список VK");
+    }
+    Ok(rows)
+}
+
 pub async fn get_playlists(
     token: &str,
     owner_id: i64,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<Vec<Playlist>> {
-    let resp = vk_call(
-        "audio.getPlaylists",
-        &[("owner_id", owner_id.to_string()), ("count", "50".into())],
-        token,
-        proxy,
-    )
-    .await?;
-
-    let items = resp
-        .get("items")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
+    let items = playlist_pages("audio.getPlaylists", vec![("owner_id", owner_id.to_string())], token, proxy).await?;
     Ok(items
         .iter()
         .filter_map(|item| parse_vk_playlist(item, owner_id))
@@ -530,18 +544,11 @@ pub async fn get_playlist_tracks(
     let mut params = vec![
         ("owner_id", owner_id.to_string()),
         ("album_id", playlist_id.to_string()),
-        ("count", "100".into()),
     ];
     if let Some(ak) = access_key {
         params.push(("access_key", ak.to_string()));
     }
-    let resp = vk_call("audio.get", &params, token, proxy).await?;
-    let items = resp
-        .get("items")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-
+    let items = playlist_pages("audio.get", params, token, proxy).await?;
     Ok(items
         .iter()
         .filter_map(|item| parse_vk_track(item, false))
@@ -584,16 +591,14 @@ pub async fn toggle_like(
 
 pub async fn resolve_track_url(
     token: &str,
-    track_id: &str,
+    track: &Track,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<String> {
-    let resp = vk_call(
-        "audio.getById",
-        &[("audios", track_id.to_string())],
-        token,
-        proxy,
-    )
-    .await?;
+    let audio = match track.access_key.as_deref().filter(|key| !key.is_empty()) {
+        Some(key) => format!("{}_{key}", track.id),
+        None => track.id.clone(),
+    };
+    let resp = vk_call("audio.getById", &[("audios", audio)], token, proxy).await?;
     let arr = resp.as_array().cloned().unwrap_or_default();
     if let Some(first) = arr.first() {
         if let Some(url) = first.get("url").and_then(|u| u.as_str()).filter(|s| !s.is_empty()) {

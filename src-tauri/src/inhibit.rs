@@ -12,7 +12,7 @@ pub struct SleepInhibitor {
 #[derive(Default)]
 struct LinuxInhibitState {
     conn: Option<zbus::Connection>,
-    cookie: Option<u32>,
+    cookie: Option<(u32, usize)>,
     active: bool,
 }
 
@@ -41,35 +41,28 @@ impl SleepInhibitor {
             return;
         };
 
+        // KDE PowerDevil can inhibit automatic suspend without blocking screen locking.
+        let services = [
+            ("org.freedesktop.PowerManagement", "/org/freedesktop/PowerManagement/Inhibit", "org.freedesktop.PowerManagement.Inhibit"),
+            ("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver"),
+        ];
         if inhibit {
-            let res = conn
-                .call_method(
-                    Some("org.freedesktop.ScreenSaver"),
-                    "/org/freedesktop/ScreenSaver",
-                    Some("org.freedesktop.ScreenSaver"),
-                    "Inhibit",
+            for (index, (name, path, interface)) in services.iter().copied().enumerate() {
+                if let Ok(msg) = conn.call_method(
+                    Some(name), path, Some(interface), "Inhibit",
                     &("ScoutDeck", "Воспроизведение музыки"),
-                )
-                .await;
-            if let Ok(msg) = res {
-                if let Ok(cookie) = msg.body().deserialize::<u32>() {
-                    st.cookie = Some(cookie);
-                    st.active = true;
+                ).await {
+                    if let Ok(cookie) = msg.body().deserialize::<u32>() {
+                        st.cookie = Some((cookie, index));
+                        st.active = true;
+                        break;
+                    }
                 }
-            } else {
-                st.active = false;
             }
         } else {
-            if let Some(cookie) = st.cookie.take() {
-                let _ = conn
-                    .call_method(
-                        Some("org.freedesktop.ScreenSaver"),
-                        "/org/freedesktop/ScreenSaver",
-                        Some("org.freedesktop.ScreenSaver"),
-                        "UnInhibit",
-                        &(cookie,),
-                    )
-                    .await;
+            if let Some((cookie, index)) = st.cookie.take() {
+                let (name, path, interface) = services[index];
+                let _ = conn.call_method(Some(name), path, Some(interface), "UnInhibit", &(cookie,)).await;
             }
             st.active = false;
         }

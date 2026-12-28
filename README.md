@@ -65,11 +65,23 @@
 <details>
 <summary>🛠️ Сборка из исходников и публикация в AUR (для разработчиков)</summary>
 
+### Локальный запуск на Arch Linux / CachyOS
+
+Из корня проекта в fish или bash выполните
+
+```fish
+sudo pacman -S --needed base-devel rust pkgconf gtk3 webkit2gtk-4.1 dbus libayatana-appindicator mpv ffmpeg yt-dlp
+cargo run --locked --manifest-path src-tauri/Cargo.toml
+```
+
+Если используете rustup с установленным stable, уберите `rust` из команды pacman.
+
 ### Сборка вручную
 ```bash
 git clone https://github.com/littlescout22/ScoutDeck.git
 cd ScoutDeck/src-tauri
-cargo build --release
+cargo build --release --locked
+./target/release/scoutdeck
 ```
 
 ### Сборка для Arch Linux (AUR)

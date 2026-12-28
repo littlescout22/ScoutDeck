@@ -82,11 +82,9 @@ jobs:
           releaseBody: |
             Десктопная дека для VK Музыки и YouTube Music (Linux & Windows) + Android APK.
 
-            ### Что нового в v2.1.1
-            - **Новогодний вайб ❄:** лёгкий анимированный снег в стиле Telegram на десктопе (с переключателем в меню деки, авто-паузой в фоне и поддержкой `prefers-reduced-motion`) и в нативном Android-приложении.
-            - **YouTube Music без 403:** локальный chunked-прокси (`512 КБ Range`) для `mpv`, профиль `VISIONOS` + кэш `visitorData`, параллельная гонка InnerTube с проверкой за лимитом 1 МБ, `yt-dlp` в роли fallback и логи `YT_PERF`.
-            - **Сердечко (❤️) для VK и YouTube:** нативная синхронизация лайков YouTube Music (`like/like`, `like/removelike`) + `ScoutDeck Saved` + честный статус при ошибке.
-            - **Десктопный UX:** drag-and-drop в очереди, мини-плеер «Поверх всех окон» и режим компактной полоски, адаптивный оттенок фона под обложку, плавный фейд громкости, запрет ухода ПК в сон во время воспроизведения и виртуальные папки плейлистов через `/`.
+            ### Что нового в v2.1.2
+            - **Фикс старта на Linux/Windows:** исправлена паника `there is no reactor running` в `ytmusic::warm_up_async` (`tokio::spawn` → `tauri::async_runtime::spawn`).
+            - **Все изменения из v2.1.1:** новогодний снег ❄ (десктоп + Android v3.4.0), локальный chunked-прокси (`512 КБ Range`) для YouTube Music без 403, профиль `VISIONOS` + кэш `visitorData`, логи `YT_PERF`, нативная синхронизация лайков (❤️) для VK и YouTube, drag-and-drop в очереди, улучшенный мини-плеер, адаптивный оттенок фона, плавный фейд громкости, запрет ухода ПК в сон и виртуальные папки плейлистов через `/`.
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

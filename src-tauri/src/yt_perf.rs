@@ -12,6 +12,7 @@ pub struct YtPerfSpan {
     pub stream_url_ms: i64,
     pub dns_tls_ms: i64,
     pub ttfb_ms: i64,
+    pub load_ms: i64,
     pub audio_start_ms: i64,
     pub cache_hit: bool,
     pub retry_count: u32,
@@ -25,7 +26,7 @@ pub struct YtPerfSpan {
 impl YtPerfSpan {
     pub fn format_summary(&self) -> String {
         let mut line = format!(
-            "YT_PERF request_id={} video_id={} mode={} profile={} cache_hit={} retry_count={} http_status={} search_resolve_ms={} stream_url_ms={} dns_tls_ms={} ttfb_ms={} audio_start_ms={}",
+            "YT_PERF request_id={} video_id={} mode={} profile={} cache_hit={} retry_count={} http_status={} search_resolve_ms={} stream_url_ms={} player_headers_ms={} probe_ms={} audio_start_ms={} load_ms={} mpv_start_ms={} generation={}",
             self.request_id,
             self.video_id,
             self.mode,
@@ -37,7 +38,12 @@ impl YtPerfSpan {
             self.stream_url_ms,
             self.dns_tls_ms,
             self.ttfb_ms,
-            self.audio_start_ms
+            self.audio_start_ms,
+            self.load_ms,
+            if self.load_ms >= 0 && self.audio_start_ms >= self.load_ms {
+                self.audio_start_ms - self.load_ms
+            } else { -1 },
+            self.play_gen
         );
         if !self.error_reason.is_empty() {
             let clean: String = self
@@ -74,10 +80,11 @@ pub fn start(video_id: &str, play_gen: u64) -> String {
         video_id: video_id.to_string(),
         play_gen,
         click_at: Instant::now(),
-        search_resolve_ms: LAST_SEARCH_RESOLVE_MS.load(Ordering::Relaxed),
+        search_resolve_ms: LAST_SEARCH_RESOLVE_MS.swap(-1, Ordering::Relaxed),
         stream_url_ms: -1,
         dns_tls_ms: -1,
         ttfb_ms: -1,
+        load_ms: -1,
         audio_start_ms: -1,
         cache_hit: false,
         retry_count: 0,
@@ -141,6 +148,10 @@ pub fn bump_retry(play_gen: u64, reason: &str) {
     });
 }
 
+pub fn mark_load(play_gen: u64) {
+    update_for_gen(play_gen, |s| s.load_ms = s.click_at.elapsed().as_millis() as i64);
+}
+
 pub fn finish_audio_started(play_gen: u64) {
     let line = {
         let Ok(mut guard) = store().lock() else {
@@ -195,6 +206,7 @@ mod tests {
             stream_url_ms: 240,
             dns_tls_ms: 35,
             ttfb_ms: 95,
+            load_ms: 250,
             audio_start_ms: 380,
             cache_hit: false,
             retry_count: 1,
@@ -209,8 +221,9 @@ mod tests {
             "YT_PERF",
             "search_resolve_ms=120",
             "stream_url_ms=240",
-            "dns_tls_ms=35",
-            "ttfb_ms=95",
+            "player_headers_ms=35",
+            "mpv_start_ms=130",
+            "probe_ms=95",
             "audio_start_ms=380",
             "cache_hit=false",
             "retry_count=1",

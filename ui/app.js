@@ -1,6 +1,7 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const isAndroidEnv = /Android/i.test(navigator.userAgent);
+const isLinuxDesktop = !isAndroidEnv && /Linux/i.test(navigator.userAgent);
 if (isAndroidEnv) {
   document.documentElement.classList.add('is-android');
 }
@@ -208,10 +209,10 @@ function renderTrackList(tracks, listTitle = null, options = {}) {
   }
   const activeId = playerSnapshot?.current_track?.id;
   const isQueueView = Boolean(options.isQueue);
-  const removeYtPlaylistId = options.removeYtPlaylistId || null;
+  const removePlaylistId = options.removePlaylistId || null;
   const rows = tracks
     .map((t, idx) => {
-      const isActive = t.id === activeId;
+      const isActive = isQueueView ? idx === playerSnapshot?.queue_index : t.id === activeId;
       const isActivePlaying = isActive && playerSnapshot?.is_playing;
       const idxHtml = isActivePlaying
         ? '<span class="eq-bars"><i></i><i></i><i></i></span>'
@@ -223,11 +224,11 @@ function renderTrackList(tracks, listTitle = null, options = {}) {
         ? `<img class="track-cover" src="${esc(t.cover_url)}" loading="lazy" alt="" />`
         : `<div class="track-cover" style="display:grid;place-items:center;color:#64748b">♪</div>`;
       const queueActionBtn = isQueueView
-        ? `<button class="glass-icon-btn track-remove-btn" data-remove-idx="${idx}" title="Убрать из очереди" aria-label="Убрать из очереди">✕</button>`
-        : removeYtPlaylistId
-          ? `<button class="glass-icon-btn track-remove-yt-btn" data-removeyt-idx="${idx}" data-ytpl-id="${esc(removeYtPlaylistId)}" title="Удалить из плейлиста YouTube" aria-label="Удалить из плейлиста YouTube">✕</button>`
+        ? isActive ? '<span class="queue-current" title="Текущий трек" aria-label="Текущий трек">●</span>' : `<button class="glass-icon-btn track-remove-btn" data-remove-idx="${idx}" title="Убрать из очереди" aria-label="Убрать из очереди">✕</button>`
+        : removePlaylistId
+          ? `<button class="glass-icon-btn track-remove-pl-btn" data-removepl-idx="${idx}" data-pl-id="${esc(removePlaylistId)}" title="Убрать из плейлиста" aria-label="Убрать из плейлиста">✕</button>`
           : `<button class="glass-icon-btn track-next-btn" data-next-idx="${idx}" title="Играть следующим" aria-label="Играть следующим">↳</button>`;
-      const mobileRightAction = (isQueueView || removeYtPlaylistId)
+      const mobileRightAction = (isQueueView || removePlaylistId)
         ? ''
         : `<button class="mobile-track-more" type="button" data-more-idx="${idx}" aria-label="Действия с треком">⋮</button>`;
       const dragHandle = isQueueView
@@ -239,11 +240,11 @@ function renderTrackList(tracks, listTitle = null, options = {}) {
           <div class="track-idx">${idxHtml}</div>
           ${cover}
           <div class="track-info">
-            <div class="track-title">${esc(t.title)}</div>
+            <div class="track-title" title="${esc(t.title)}">${esc(t.title)}</div>
             <div class="track-artist">${esc(t.artist)}</div>
           </div>
           ${badge}
-          <button class="glass-icon-btn track-save-yt-btn" data-saveyt-idx="${idx}" title="Сохранить в плейлист YouTube" aria-label="Сохранить в плейлист YouTube">
+          <button class="glass-icon-btn track-save-yt-btn" data-saveyt-idx="${idx}" title="Добавить в плейлист" aria-label="Добавить в плейлист">
             <svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path fill="currentColor" d="M17 3H7c-1.1 0-2 .9-2 2v16l7-3 7 3V5c0-1.1-.9-2-2-2z"/></svg>
           </button>
           <button class="glass-icon-btn track-cache-btn ${cachedTrackIds.has(t.id) ? 'cached' : ''}" data-cache-idx="${idx}" title="${cachedTrackIds.has(t.id) ? 'В оффлайн-кэше (нажмите, чтобы удалить)' : 'Сохранить оффлайн (Opus)'}" aria-label="Оффлайн-кэш">${cachedTrackIds.has(t.id) ? ICON_CACHE_OK : ICON_CACHE_DL}</button>
@@ -297,15 +298,24 @@ async function toggleTrackOfflineCache(track, btn = null) {
   }
 }
 
-function bindTrackClicks(container, tracks, playlistObj = null) {
+function bindTrackClicks(container, tracks, playlistObj = null, playTracks = tracks, onRemoved = null) {
   container.querySelectorAll('.track-row').forEach((row) => {
+    if (row.classList.contains('rec-card') && !isAndroidEnv) {
+      const save = document.createElement('button');
+      save.className = 'glass-icon-btn track-save-yt-btn rec-save';
+      save.title = 'Добавить в плейлист';
+      save.setAttribute('aria-label', save.title);
+      save.dataset.saveytIdx = row.dataset.idx;
+      save.innerHTML = document.querySelector('#btn-deck-save-yt svg')?.outerHTML || '＋';
+      row.querySelector('.rec-cover-wrap')?.append(save);
+    }
     row.addEventListener('click', async (e) => {
       if (
         e.target.closest('.track-like-btn') ||
         e.target.closest('.track-enqueue-btn') ||
         e.target.closest('.track-next-btn') ||
         e.target.closest('.track-remove-btn') ||
-        e.target.closest('.track-remove-yt-btn') ||
+        e.target.closest('.track-remove-pl-btn') ||
         e.target.closest('.track-save-yt-btn') ||
         e.target.closest('.track-cache-btn') ||
         e.target.closest('.mobile-track-more')
@@ -313,7 +323,11 @@ function bindTrackClicks(container, tracks, playlistObj = null) {
       spawnRipple(row, e);
       const idx = Number(row.dataset.idx);
       try {
-        await invoke('play_queue', { tracks, startIndex: idx, playlist: playlistObj });
+        if (currentView === 'queue' && idx === playerSnapshot?.queue_index) {
+          await invoke('toggle_play');
+        } else {
+          await invoke('play_queue', { tracks: playTracks, startIndex: idx, playlist: playlistObj });
+        }
       } catch (err) {
         showToast('Ошибка: ' + err);
       }
@@ -351,16 +365,7 @@ function bindTrackClicks(container, tracks, playlistObj = null) {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
       const track = tracks[Number(btn.dataset.saveytIdx)];
-      btn.disabled = true;
-      try {
-        const res = await invoke('save_track_to_yt_playlist', { track });
-        btn.classList.add('active');
-        showToast(`Сохранено в «${res.playlist_title}»: ${res.matched_title}`);
-      } catch (err) {
-        showToast('Ошибка: ' + err);
-      } finally {
-        btn.disabled = false;
-      }
+      openPlaylistPicker(track);
     });
   });
 
@@ -377,22 +382,25 @@ function bindTrackClicks(container, tracks, playlistObj = null) {
     });
   });
 
-  container.querySelectorAll('.track-remove-yt-btn').forEach((btn) => {
+  container.querySelectorAll('.track-remove-pl-btn').forEach((btn) => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      const idx = Number(btn.dataset.removeytIdx);
-      const playlistId = btn.dataset.ytplId;
+      const idx = Number(btn.dataset.removeplIdx);
+      const playlistId = btn.dataset.plId;
       const track = tracks[idx];
       if (!track || !playlistId) return;
-      btn.disabled = true;
-      try {
-        await invoke('remove_track_from_yt_playlist', { playlistId, track });
-        btn.closest('.track-row')?.remove();
-        showToast(`Удалено из плейлиста: ${track.title}`);
-      } catch (err) {
-        btn.disabled = false;
-        showToast('Ошибка: ' + err);
-      }
+      confirmPlaylistAction('Убрать трек?', `«${track.title}» из «${playlistObj.title}»`, async () => {
+        if (playlistObj.access_key === 'local') {
+          const updated = await invoke('remove_track_from_local_playlist', {
+            id: playlistId, trackId: track.id, source: track.source
+          });
+          if (!updated) throw new Error('Плейлист больше не существует');
+        } else {
+          await invoke('remove_track_from_yt_playlist', { playlistId, track });
+        }
+        onRemoved?.(track);
+        showToast(`Убрано из плейлиста: ${track.title}`);
+      });
     });
   });
 
@@ -432,6 +440,7 @@ function bindTrackClicks(container, tracks, playlistObj = null) {
       try {
         const liked = await invoke('toggle_like', { track });
         track.liked = liked;
+        if (!liked && playlistObj?.id === 'local_yt_liked') onRemoved?.(track);
         btn.classList.toggle('liked', liked);
         if (track.source === 'yt') {
           showToast(liked ? `Сохранено в «Понравившиеся YouTube»: ${track.title}` : `Удалено из «Понравившиеся YouTube»`);
@@ -476,7 +485,7 @@ function openTrackActionSheet(track) {
     <button type="button" class="track-sheet-btn" data-act="next">Играть следующим</button>
     <button type="button" class="track-sheet-btn" data-act="enqueue">Добавить в конец очереди</button>
     <button type="button" class="track-sheet-btn" data-act="cache">${isCached ? 'Удалить из оффлайн-кэша' : 'Сохранить оффлайн (Opus)'}</button>
-    <button type="button" class="track-sheet-btn" data-act="save-yt">Сохранить в плейлист YouTube</button>
+    <button type="button" class="track-sheet-btn" data-act="save-yt">Добавить в плейлист</button>
     <button type="button" class="track-sheet-btn" data-act="save-vk">Добавить в Мою музыку VK</button>
     ${track.source === 'vk' ? `<button type="button" class="track-sheet-btn" data-act="like">${track.liked ? 'Убрать лайк в VK' : 'Нравится в VK'}</button>` : ''}
     <button type="button" class="secondary-btn" data-act="close" style="width:100%;margin-top:6px;">Закрыть</button>
@@ -506,12 +515,7 @@ function openTrackActionSheet(track) {
   });
   trackActionSheet.querySelector('[data-act="save-yt"]')?.addEventListener('click', async () => {
     closeMobileSheets();
-    try {
-      const res = await invoke('save_track_to_yt_playlist', { track });
-      showToast(`Сохранено в «${res.playlist_title}»: ${res.matched_title}`);
-    } catch (err) {
-      showToast('Ошибка: ' + err);
-    }
+    openPlaylistPicker(track);
   });
   trackActionSheet.querySelector('[data-act="save-vk"]')?.addEventListener('click', async () => {
     closeMobileSheets();
@@ -660,8 +664,10 @@ function renderPlaylistView(tracks, title, options = {}) {
   const { playlist = null, onBack = null, onRefresh = null, showFilter = true, allowCacheAll = true, subtitle = null, prefixHtml = '' } = options;
   const pageSize = isAndroidEnv ? 80 : 120;
   let visibleLimit = pageSize;
-  const allTracks = tracks || [];
-  const searchKeys = buildSearchKeys(allTracks);
+  const allTracks = [...(tracks || [])];
+  const local = playlist?.access_key === 'local';
+  const editableLocal = local && playlist.id !== 'local_yt_liked' && !options.offline;
+  let searchKeys = buildSearchKeys(allTracks);
   let filtered = allTracks;
 
   contentEl.innerHTML = isAndroidEnv
@@ -701,8 +707,10 @@ function renderPlaylistView(tracks, title, options = {}) {
           </div>
         </div>
         <div class="home-section-actions">
-          <button id="pv-shuffle-btn" class="pill-action-btn primary">🔀 Слушать вперемешку</button>
-          <button id="pv-play-btn" class="pill-action-btn">▶ По порядку</button>
+          <button id="pv-play-btn" class="pill-action-btn primary">▶ По порядку</button>
+          <button id="pv-shuffle-btn" class="pill-action-btn">⇄ Перемешать</button>
+          ${editableLocal ? '<button id="pv-edit" class="pill-action-btn">Изменить</button>' : ''}
+          ${playlist && !local && !options.offline ? '<button id="pv-copy" class="pill-action-btn">Создать копию</button>' : ''}
           ${allowCacheAll && tracks.length > 0 ? `<button id="pv-cache-all-btn" class="pill-action-btn">⬇ Сохранить оффлайн</button>` : ''}
           ${onRefresh ? `<button id="pv-refresh-btn" class="pill-action-btn">↻ Обновить</button>` : ''}
         </div>
@@ -721,23 +729,52 @@ function renderPlaylistView(tracks, title, options = {}) {
   const moreContainer = document.getElementById('pv-more-container');
   const statsEl = document.getElementById('pv-stats');
 
+  const back = onBack || (() => switchView('playlists'));
+  contentEl.scrollTop = 0;
+  document.getElementById('pv-edit')?.addEventListener('click', () =>
+    openCreatePlaylistModal({ edit: playlist, onSaved: pl => openLocalPlaylist(pl, back) }));
+  document.getElementById('pv-copy')?.addEventListener('click', () =>
+    openCreatePlaylistModal({ tracks: allTracks, title }));
+
   const renderSlice = () => {
+    if (!listContainer.isConnected) return;
     const slice = filtered.slice(0, visibleLimit);
     const isEditableYtPl = Boolean(
-      playlist &&
+      playlist && !local && !options.offline &&
       playlist.source === 'yt' &&
       !String(playlist.id || '').startsWith('RD') &&
       !String(playlist.id || '').startsWith('VLRD')
     );
     listContainer.innerHTML = renderTrackList(slice, '', {
-      removeYtPlaylistId: isEditableYtPl ? playlist.id : null
+      removePlaylistId: (editableLocal || isEditableYtPl) ? playlist.id : null
     });
-    bindTrackClicks(listContainer, slice, playlist);
+    bindTrackClicks(listContainer, slice, playlist, filtered, track => {
+      if (!listContainer.isConnected) return;
+      const i = allTracks.indexOf(track);
+      if (i < 0) return;
+      allTracks.splice(i, 1);
+      if (filtered !== allTracks) filtered = filtered.filter(t => t !== track);
+      searchKeys = buildSearchKeys(allTracks);
+      playlist.track_count = allTracks.length;
+      renderSlice();
+    });
+    for (const id of ['pv-play-btn', 'pv-shuffle-btn']) {
+      document.getElementById(id).disabled = !filtered.length;
+    }
+    const saveBtn = document.getElementById('pv-cache-all-btn');
+    if (saveBtn) {
+      saveBtn.disabled = !(playlist ? allTracks : filtered).length;
+      if (playlist && !isAndroidEnv) saveBtn.textContent = '⬇ Весь плейлист офлайн';
+    }
+    if (!allTracks.length && editableLocal) {
+      listContainer.innerHTML = '<div class="card pl-empty"><h3>Добавьте первый трек</h3><p class="section-sub">Нажмите закладку рядом с песней и выберите этот плейлист.</p><button class="primary-btn">Найти музыку</button></div>';
+      listContainer.querySelector('button').onclick = () => { switchView('search'); searchInput.focus(); };
+    }
 
     if (statsEl) {
-      statsEl.textContent = filtered.length === tracks.length
-        ? (subtitle || `${tracks.length} треков · ${fmtTotalDuration(tracks)}`)
-        : `Найдено ${filtered.length} из ${tracks.length} · ${fmtTotalDuration(filtered)}`;
+      statsEl.textContent = filtered.length === allTracks.length
+        ? (subtitle || `${allTracks.length} треков · ${fmtTotalDuration(allTracks)}`)
+        : `Найдено ${filtered.length} из ${allTracks.length} · ${fmtTotalDuration(filtered)}`;
     }
 
     const remaining = filtered.length - slice.length;
@@ -763,27 +800,27 @@ function renderPlaylistView(tracks, title, options = {}) {
 
   document.getElementById('pv-back-btn')?.addEventListener('click', () => onBack?.());
   document.getElementById('pv-refresh-btn')?.addEventListener('click', () => onRefresh?.());
-  document.getElementById('pv-play-btn')?.addEventListener('click', async () => {
-    if (filtered.length === 0) return;
-    await invoke('play_queue', { tracks: filtered, startIndex: 0, playlist });
-  });
-  document.getElementById('pv-shuffle-btn')?.addEventListener('click', async () => {
-    if (filtered.length === 0) return;
-    await invoke('play_queue', { tracks: sampleShuffled(filtered), startIndex: 0, playlist });
-    showToast(`Запущено вперемешку (${filtered.length} треков)`);
-  });
+  const play = async shuffle => {
+    if (!filtered.length) return;
+    try {
+      const startIndex = shuffle ? Math.floor(Math.random() * filtered.length) : 0;
+      await invoke('play_queue', { tracks: filtered, startIndex, playlist, shuffle });
+    } catch (err) { showToast(String(err)); }
+  };
+  document.getElementById('pv-play-btn')?.addEventListener('click', () => play(false));
+  document.getElementById('pv-shuffle-btn')?.addEventListener('click', () => play(true));
 
   const cacheAllBtn = document.getElementById('pv-cache-all-btn');
   cacheAllBtn?.addEventListener('click', async () => {
     try {
       let added = 0;
       if (playlist) {
-        added = await invoke('save_playlist_offline', { playlist, tracks: filtered });
+        added = await invoke('save_playlist_offline', { playlist, tracks: allTracks });
       } else {
         added = await invoke('enqueue_downloads', { tracks: filtered });
       }
       if (added === 0) {
-        showToast(playlist ? 'Плейлист сохранён (все треки уже оффлайн)' : 'Все треки уже сохранены оффлайн');
+        showToast(playlist ? 'Список сохранён. Новых загрузок нет' : 'Все треки уже сохранены оффлайн');
       } else {
         showToast(`Добавлено в загрузки: ${added} треков`);
         openDownloadsModal();
@@ -793,7 +830,7 @@ function renderPlaylistView(tracks, title, options = {}) {
     }
   });
 
-  const applyPlaylistFilter = debounce((rawQuery) => {
+  const applyPlaylistFilter = (rawQuery) => {
     const q = rawQuery.trim().toLowerCase();
     if (!q) {
       filtered = allTracks;
@@ -806,7 +843,7 @@ function renderPlaylistView(tracks, title, options = {}) {
     }
     visibleLimit = pageSize;
     renderSlice();
-  }, 160);
+  };
 
   document.getElementById('pv-filter-input')?.addEventListener('input', (e) => {
     applyPlaylistFilter(e.target.value);
@@ -816,17 +853,41 @@ function renderPlaylistView(tracks, title, options = {}) {
 async function renderHome(force = false) {
   const renderId = ++activeRenderSeq;
   contentEl.innerHTML = `<div class="section-header"><h2>Загрузка...</h2></div>`;
-  if (!homeCache || force) {
-    homeCache = await invoke('get_home');
-    if (renderId !== activeRenderSeq) return;
-  }
-  const [recentList, lastPlaylist, offlineTracks, offlinePlaylists] = await Promise.all([
+  const remote = (!homeCache || force)
+    ? invoke('get_home').catch(() => null)
+    : Promise.resolve(homeCache);
+  const [recentList, lastPlaylist, offlineTracks, offlinePlaylists, localLists] = await Promise.all([
     invoke('get_recent').catch(() => []),
     invoke('get_last_playlist').catch(() => null),
     invoke('get_offline_tracks').catch(() => []),
-    invoke('get_offline_playlists').catch(() => [])
+    invoke('get_offline_playlists').catch(() => []),
+    invoke('get_local_playlists').catch(() => [])
   ]);
   if (renderId !== activeRenderSeq) return;
+  const quickLists = localLists.filter(p => p.tracks?.length).slice(0, 5);
+  const quickActions = `
+    <button type="button" class="pill-action-btn" id="home-queue">Очередь</button>
+    <button type="button" class="pill-action-btn" id="btn-all-playlists">Все плейлисты →</button>`;
+  const quickHtml = quickLists.length ? `
+    <div class="home-shortcuts">
+      ${quickLists.map((p, i) => `<button type="button" class="pill-action-btn" data-home-local="${i}" title="${esc(p.title)}"><span>${esc(p.title)}</span> · ${p.tracks.length}</button>`).join('')}
+    </div>` : '';
+  const bindQuick = () => {
+    document.getElementById('btn-all-playlists')?.addEventListener('click', () => switchView('playlists'));
+    document.getElementById('home-queue')?.addEventListener('click', () => switchView('queue'));
+    contentEl.querySelectorAll('[data-home-local]').forEach(btn => btn.addEventListener('click', () => {
+      const pl = quickLists[Number(btn.dataset.homeLocal)];
+      openLocalPlaylist(pl, () => renderHome());
+    }));
+  };
+  if (!isAndroidEnv) {
+    contentEl.innerHTML = `<div class="home-section-actions">${quickActions}</div>` + quickHtml + '<p class="section-sub">Загружаем рекомендации…</p>';
+    bindQuick();
+  }
+  const loaded = await remote;
+  if (renderId !== activeRenderSeq) return;
+  homeCache = loaded || homeCache || {};
+  if (!loaded) showToast('Не удалось обновить рекомендации');
   updateAuthChips(homeCache.vk_logged_in, homeCache.yt_logged_in);
 
   const hour = new Date().getHours();
@@ -885,43 +946,41 @@ async function renderHome(force = false) {
     if (!['new', 'mix', 'familiar'].includes(savedNovelty)) savedNovelty = 'mix';
 
     html = `
-      <div class="home-section-head" style="margin-bottom:14px;">
-        <div>
-          <h2 style="margin:0;">${greeting}, нетраннер</h2>
-          <p class="section-sub">Миксы, свежие открытия с YouTube, чарты и история</p>
-        </div>
+      <div class="home-section-head overview-heading">
+        <h2>${greeting}</h2>
         <div class="home-section-actions">
-          <button id="home-refresh-btn" class="pill-action-btn">↻ Обновить обзор</button>
+          ${quickActions}
+          <button type="button" id="home-refresh-btn" class="pill-action-btn" title="Обновить обзор" aria-label="Обновить обзор">↻</button>
         </div>
       </div>
-
-      <div class="widgets-grid">
+      ${quickHtml}
+      <div class="widgets-grid overview-grid">
         <div class="widget-card hero-wave">
           <div class="widget-title"><span>Быстрый микс</span><span>VK + YT</span></div>
-          <div class="widget-big">${lastPlaylist ? esc(lastPlaylist.title) : 'Общая волна'}</div>
-          <p class="section-sub">${lastPlaylist ? 'Продолжи последний плейлист или запусти смешанную волну.' : 'Единая волна из VK, рекомендаций и YouTube Music.'}</p>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:auto;">
-            <button id="w-play-mix" class="primary-btn" style="flex:1;">▶ Запустить волну</button>
-            ${lastPlaylist ? `<button id="w-open-last-pl" class="secondary-btn" title="${esc(lastPlaylist.title)}">↺ К плейлисту</button>` : ''}
+          <div class="wave-copy">
+            <h3>Общая волна</h3>
+            <p class="section-sub">Любимые треки и рекомендации из обоих источников</p>
+          </div>
+          <button id="w-play-mix" class="primary-btn">▶ Запустить волну</button>
+          ${lastPlaylist ? `<button id="w-open-last-pl" class="secondary-btn" title="Открыть плейлист · ${esc(lastPlaylist.title)}">↺ ${esc(lastPlaylist.title)}</button>` : ''}
+          <div class="wave-timer">
+            <div class="widget-title"><span>Таймер сна</span><span id="w-sleep-status">${sleepLabel}</span></div>
+            <div class="sleep-pills">
+              ${[15, 30, 60, 0].map(m => `<button class="eq-preset-btn" data-sleep="${m}">${m ? m + ' мин' : 'Выкл'}</button>`).join('')}
+            </div>
           </div>
         </div>
-
-        <div class="widget-card">
-          <div class="widget-title"><span>Таймер и история</span><span id="w-sleep-status">${sleepLabel}</span></div>
-          <div class="sleep-pills" style="margin-bottom:8px;">
-            <button class="eq-preset-btn" data-sleep="15">15м</button>
-            <button class="eq-preset-btn" data-sleep="30">30м</button>
-            <button class="eq-preset-btn" data-sleep="60">60м</button>
-            <button class="eq-preset-btn" data-sleep="0">Выкл</button>
-          </div>
+        <div class="widget-card history-card">
+          <div class="widget-title">Недавно играли</div>
           <div class="recent-chips">
             ${recentList.length === 0
-              ? '<p class="section-sub">Недавно играли появится после первого трека</p>'
-              : recentList.slice(0, 3).map((t, i) => `
-                <div class="recent-chip" data-rec-idx="${i}">
-                  <img src="${esc(t.cover_url || '')}" alt="" />
-                  <span>${esc(t.artist)} · ${esc(t.title)}</span>
-                </div>
+              ? '<p class="section-sub">Здесь появятся последние прослушанные треки</p>'
+              : recentList.slice(0, 5).map((t, i) => `
+                <button type="button" class="recent-chip" data-rec-idx="${i}" title="${esc(t.artist)} · ${esc(t.title)}">
+                  ${t.cover_url ? `<img src="${esc(t.cover_url)}" alt="" />` : '<i aria-hidden="true">♪</i>'}
+                  <span><strong>${esc(t.title)}</strong><small>${esc(t.artist)}</small></span>
+                  <small>${fmtTime(t.duration)}</small>
+                </button>
               `).join('')}
           </div>
         </div>
@@ -989,9 +1048,7 @@ async function renderHome(force = false) {
             <h2>Джемы и миксы YouTube</h2>
             <p class="section-sub">Персональные волны, джемы и подборки с главной YouTube Music</p>
           </div>
-          <div class="home-section-actions">
-            <button id="btn-all-playlists" class="pill-action-btn">Все плейлисты →</button>
-          </div>
+
         </div>
         ${renderJamsShelf(ytJams)}
       </section>`;
@@ -1106,19 +1163,12 @@ async function renderHome(force = false) {
 
   document.getElementById('home-vk-login')?.addEventListener('click', openVkModal);
   document.getElementById('home-yt-login')?.addEventListener('click', openYtModal);
-  document.getElementById('btn-all-playlists')?.addEventListener('click', () => switchView('playlists'));
+  bindQuick();
   document.getElementById('btn-my-all')?.addEventListener('click', () => switchView('library'));
 
   document.getElementById('w-open-last-pl')?.addEventListener('click', async () => {
     if (!lastPlaylist) return;
-    const plRenderId = ++activeRenderSeq;
-    contentEl.innerHTML = `<div class="section-header"><h2>${esc(lastPlaylist.title)}</h2></div><p class="section-sub">Загрузка треков...</p>`;
-    const tracks = await invoke('get_playlist_tracks_unified', { playlist: lastPlaylist });
-    if (plRenderId !== activeRenderSeq) return;
-    renderPlaylistView(tracks, lastPlaylist.title, {
-      playlist: lastPlaylist,
-      onBack: () => renderHome()
-    });
+    openPlaylist(lastPlaylist, () => renderHome());
   });
 
   document.getElementById('w-play-mix')?.addEventListener('click', async () => {
@@ -1137,8 +1187,10 @@ async function renderHome(force = false) {
     for (let i = 0; i < maxLen; i++) {
       for (const list of [vkPool, ytPool]) {
         const t = list[i];
-        if (t && !seen.has(t.id)) {
-          seen.add(t.id);
+        if (!t) continue;
+        const key = [t.artist, t.title].map(v => String(v || '').normalize('NFKC').trim().toLowerCase()).join('|');
+        if (!seen.has(key)) {
+          seen.add(key);
           pool.push(t);
         }
       }
@@ -1149,7 +1201,7 @@ async function renderHome(force = false) {
       return;
     }
     await invoke('play_queue', { tracks: finalPool, startIndex: 0 });
-    showToast(pool.length > 0 ? 'Смешанная волна VK + YT запущена!' : 'Запущен оффлайн-микс!');
+    showToast(pool.length ? 'Волна запущена' : 'Запущен офлайн-микс');
   });
 
   contentEl.querySelectorAll('[data-sleep]').forEach((btn) => {
@@ -1199,16 +1251,7 @@ async function renderHome(force = false) {
       const idx = card.dataset.mobileJam ?? card.dataset.jamIdx;
       const pl = ytJams[Number(idx)];
       if (!pl) return;
-      contentEl.innerHTML = `<div class="section-header"><h2>${esc(pl.title)}</h2></div><p class="section-sub">Загрузка треков...</p>`;
-      try {
-        const tracks = await invoke('get_playlist_tracks_unified', { playlist: pl });
-        renderPlaylistView(tracks, pl.title, {
-          playlist: pl,
-          onBack: () => renderHome()
-        });
-      } catch (err) {
-        contentEl.innerHTML = `<div class="card"><h3>${esc(pl.title)}</h3><p class="section-sub">${esc(err)}</p></div>`;
-      }
+      openPlaylist(pl, () => renderHome());
     });
   });
 
@@ -1653,27 +1696,120 @@ function openCoverPickerModal(initialQuery, onSelect) {
   if (initialQuery) runSearch();
 }
 
-function openCreatePlaylistModal() {
-  let chosenCover = '';
+function confirmPlaylistAction(title, detail, action) {
+  const { el, close } = createOverlayModal(title, `
+    <p class="pl-confirm-detail">${esc(detail)}</p>
+    <div class="home-section-actions">
+      <button class="secondary-btn" data-cancel>Отмена</button>
+      <button class="primary-btn" data-confirm>Убрать</button>
+    </div>`);
+  el.querySelector('[data-cancel]').onclick = close;
+  el.querySelector('[data-confirm]').onclick = async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try { await action(); close(); }
+    catch (err) { btn.disabled = false; showToast(String(err)); }
+  };
+}
+
+function localDescriptor(pl) {
+  return {
+    id: pl.id, title: pl.title, source: pl.id === 'local_yt_liked' ? 'yt' : 'vk',
+    access_key: 'local', subtitle: pl.description || '', cover_url: pl.cover_url,
+    track_count: pl.tracks.length, owner_id: null
+  };
+}
+
+function openLocalPlaylist(pl, onBack) {
+  activeRenderSeq++;
+  renderPlaylistView(pl.tracks, pl.title, { playlist: localDescriptor(pl), onBack });
+}
+
+async function openPlaylist(playlist, onBack) {
+  const seq = ++activeRenderSeq;
+  contentEl.innerHTML = `<button class="pill-action-btn">← Назад</button><h2 class="pl-confirm-detail">${esc(playlist.title)}</h2><p class="section-sub">Загружаем треки…</p>`;
+  contentEl.querySelector('button').onclick = onBack;
+  try {
+    const tracks = await invoke('get_playlist_tracks_unified', { playlist });
+    if (seq !== activeRenderSeq) return;
+    if (!tracks.length && playlist.access_key !== 'local') throw new Error('Плейлист пуст или недоступен');
+    renderPlaylistView(tracks, playlist.title, { playlist, onBack });
+  } catch (err) {
+    if (seq !== activeRenderSeq) return;
+    contentEl.querySelector('p').textContent = String(err);
+    const retry = document.createElement('button');
+    retry.className = 'secondary-btn';
+    retry.textContent = 'Повторить';
+    retry.onclick = () => openPlaylist(playlist, onBack);
+    contentEl.append(retry);
+  }
+}
+
+async function openPlaylistPicker(track) {
+  const { el, close } = createOverlayModal('Добавить в плейлист', `
+    <p class="pl-confirm-detail">${esc(track.artist)} · ${esc(track.title)}</p>
+    <div class="pl-picker"><button class="primary-btn" data-new>＋ Новый плейлист</button>
+    <div class="pl-picker" data-lists>Загрузка…</div>
+    <button class="secondary-btn" data-yt>Сохранить в YouTube · ScoutDeck Saved</button></div>`);
+  el.querySelector('[data-new]').onclick = () => { close(); openCreatePlaylistModal({ tracks: [track] }); };
+  el.querySelector('[data-yt]').onclick = async e => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    try {
+      const res = await invoke('save_track_to_yt_playlist', { track });
+      close();
+      showToast(`Сохранено в «${res.playlist_title}»: ${res.matched_title}`);
+    } catch (err) { btn.disabled = false; showToast(String(err)); }
+  };
+  const host = el.querySelector('[data-lists]');
+  try {
+    const lists = (await invoke('get_local_playlists')).filter(p => p.id !== 'local_yt_liked');
+    host.innerHTML = lists.map((pl, i) => {
+      const exists = pl.tracks.some(t => t.source === track.source && t.id === track.id);
+      return `<button class="secondary-btn" data-list="${i}" ${exists ? 'disabled' : ''}>
+        <span>${esc(pl.title)}</span><small>${exists ? '✓ Уже добавлено' : pl.tracks.length + ' треков'}</small></button>`;
+    }).join('');
+    host.querySelectorAll('[data-list]').forEach(btn => btn.onclick = async () => {
+      const pl = lists[Number(btn.dataset.list)];
+      btn.disabled = true;
+      try {
+        const updated = await invoke('add_track_to_local_playlist', { id: pl.id, track });
+        if (!updated) throw new Error('Плейлист больше не существует');
+        close();
+        showToast(`Добавлено в «${pl.title}»`);
+        if (document.getElementById('pl-collection')) renderPlaylists();
+        else if (document.querySelector('.overview-grid')) renderHome();
+      } catch (err) { btn.disabled = false; showToast(String(err)); }
+    });
+  } catch (err) { host.textContent = String(err); }
+}
+
+function openCreatePlaylistModal({ tracks = [], title: initialTitle = '', edit = null, onSaved = null } = {}) {
+  let chosenCover = edit?.cover_url || '';
   const { el, close } = createOverlayModal(
-    'Новый плейлист',
+    edit ? 'Изменить плейлист' : 'Новый плейлист',
     `
       <div style="display:flex; gap:12px; align-items:flex-start; flex-wrap:wrap;">
         <button type="button" id="cp-cover-btn" class="cp-cover-preview" title="Выбрать обложку">
           <span>+ Обложка</span>
         </button>
         <div style="flex:1; min-width:200px; display:flex; flex-direction:column; gap:8px;">
-          <input id="cp-title-input" class="text-input" type="text" placeholder="Название плейлиста..." />
-          <input id="cp-desc-input" class="text-input" type="text" placeholder="Описание (необязательно)" />
+          <input id="cp-title-input" class="text-input" type="text" placeholder="Название или Папка / Название" value="${esc(edit?.title || initialTitle)}" />
+          <input id="cp-desc-input" class="text-input" type="text" placeholder="Описание (необязательно)" value="${esc(edit?.subtitle)}" />
           <button type="button" id="cp-search-cover-btn" class="secondary-btn" style="align-self:flex-start;">🔍 Найти обложку</button>
         </div>
       </div>
       <div style="display:flex; justify-content:flex-end; gap:8px; margin-top:14px;">
-        <button type="button" id="cp-submit-btn" class="primary-btn">Создать</button>
+        <button type="button" id="cp-submit-btn" class="primary-btn">${edit ? 'Сохранить' : tracks.length ? `Создать · ${tracks.length} треков` : 'Создать'}</button>
       </div>
     `
   );
 
+  if (chosenCover) el.querySelector('#cp-cover-btn').innerHTML = `<img src="${esc(chosenCover)}" alt="" />`;
+  el.querySelector('#cp-title-input').focus();
+  el.querySelector('#cp-title-input').onkeydown = e => {
+    if (e.key === 'Enter') el.querySelector('#cp-submit-btn').click();
+  };
   const pickCover = () => {
     const hint = el.querySelector('#cp-title-input')?.value.trim() || '';
     openCoverPickerModal(hint, (url) => {
@@ -1692,80 +1828,108 @@ function openCreatePlaylistModal() {
       showToast('Введите название плейлиста');
       return;
     }
+    const submit = el.querySelector('#cp-submit-btn');
+    submit.disabled = true;
     try {
-      await invoke('create_local_playlist', {
-        title,
-        description: desc || null,
-        coverUrl: chosenCover || null,
-        mood: null,
-        tracks: []
-      });
+      const fields = { title, description: desc || '', coverUrl: chosenCover || null };
+      const pl = edit
+        ? await invoke('update_local_playlist_meta', { id: edit.id, ...fields })
+        : await invoke('create_local_playlist', { ...fields, mood: null, tracks });
+      if (!pl) throw new Error('Плейлист больше не существует');
       close();
-      showToast(`Плейлист «${title}» создан`);
-      renderPlaylists();
+      showToast(`Плейлист «${title}» ${edit ? 'обновлён' : 'создан'}`);
+      if (onSaved) onSaved(pl);
+      else if (document.getElementById('pl-collection')) openLocalPlaylist(pl, () => renderPlaylists());
+      else if (document.querySelector('.overview-grid')) renderHome();
     } catch (err) {
+      submit.disabled = false;
       showToast('Ошибка: ' + err);
     }
   });
 }
 
-async function renderPlaylists() {
+function playlistKey(pl) {
+  return `${pl.source}:${pl.owner_id ?? ''}:${pl.id}`;
+}
+
+async function renderPlaylists(query = '') {
   const renderId = ++activeRenderSeq;
-  contentEl.innerHTML = `<div class="section-header"><h2>Плейлисты</h2></div><p class="section-sub">Загружаю единую коллекцию VK + YouTube...</p>`;
-  try {
-    const [rawPlaylists, localPlaylists, coverOverrides, savedYtPl, vkSelections, ytSelections] = await Promise.all([
-      invoke('get_all_playlists'),
-      invoke('get_local_playlists').catch(() => []),
-      invoke('get_playlist_cover_overrides').catch(() => ({})),
-      invoke('get_saved_yt_playlist').catch(() => null),
-      invoke('get_vk_selections').catch(() => []),
-      invoke('get_yt_selections').catch(() => [])
-    ]);
-    if (renderId !== activeRenderSeq) return;
-
-    const resolveCover = (id, fallback) => coverOverrides?.[id] || fallback || '';
-
-    const localMapped = (localPlaylists || []).map((lp) => ({
-      id: lp.id,
-      source: lp.id === 'local_yt_liked' ? 'yt' : 'vk',
-      title: lp.title,
-      subtitle: lp.description || `${(lp.tracks || []).length} треков · Локальный`,
-      cover_url: resolveCover(lp.id, lp.cover_url),
-      track_count: (lp.tracks || []).length,
-      access_key: 'local',
-      _localTracks: lp.tracks || []
-    }));
-
-    let playlists = (rawPlaylists || []).map((p) => ({
-      ...p,
-      cover_url: resolveCover(p.id, p.cover_url)
-    }));
-    if (searchFilter !== 'all') playlists = playlists.filter((p) => p.source === searchFilter);
-
-    const actionsBarHtml = `
-      <div class="pl-hero-actions">
-        <button id="btn-create-local-pl" type="button" class="primary-btn">+ Новый плейлист</button>
-        <button id="btn-open-smart-mix" type="button" class="secondary-btn">✨ Умный авто-плейлист</button>
-      </div>
-      <div class="card" style="margin-bottom:14px; padding:10px 14px;">
-        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
-          <input id="yt-playlist-url" class="text-input" type="text" style="flex:1; min-width:200px;" aria-label="Ссылка на плейлист или джем YouTube" placeholder="Импорт ссылки YouTube (list=PL... / list=RD...)" />
-          <button id="btn-import-yt-pl" type="button" class="secondary-btn">+ Импорт YT</button>
+  contentEl.scrollTop = 0;
+  const source = searchFilter;
+  contentEl.innerHTML = `${mobileMusicSubtabsHtml('playlists')}
+    <div id="pl-collection">
+      <div class="home-section-head overview-heading">
+        <h2>Плейлисты</h2>
+        <div class="home-section-actions">
+          <button id="btn-create-local-pl" type="button" class="primary-btn">＋ Новый плейлист</button>
+          <button id="btn-open-smart-mix" type="button" class="secondary-btn">Умный микс</button>
         </div>
-      </div>`;
+      </div>
+      <div class="pl-toolbar">
+        <input id="pl-search" class="text-input" type="search" aria-label="Поиск плейлистов" placeholder="Найти плейлист или папку" />
+        <button id="pl-import" class="secondary-btn" aria-expanded="false">Импорт из YouTube</button>
+      </div>
+      <form class="pl-toolbar hidden" id="pl-import-form">
+        <input id="yt-playlist-url" class="text-input" aria-label="Ссылка на плейлист YouTube" placeholder="Ссылка или ID плейлиста YouTube" required />
+        <button id="btn-import-yt-pl" type="submit" class="primary-btn">Добавить</button>
+      </form>
+      <div id="pl-local"></div>
+      <div id="pl-online"></div>
+      <div id="pl-vk"></div>
+      <div id="pl-yt"></div>
+    </div>`;
+  bindMobileSubtabs();
+  const root = document.getElementById('pl-collection');
+  const search = root.querySelector('#pl-search');
+  search.value = query;
+  const back = () => renderPlaylists(search.value);
+  const current = () => root.isConnected && renderId === activeRenderSeq;
+  const importForm = root.querySelector('#pl-import-form');
+  root.querySelector('#pl-import').onclick = e => {
+    const hidden = importForm.classList.toggle('hidden');
+    e.currentTarget.setAttribute('aria-expanded', String(!hidden));
+    if (!hidden) importForm.querySelector('input').focus();
+  };
+  root.querySelector('#btn-create-local-pl').onclick = () => openCreatePlaylistModal();
+  root.querySelector('#btn-open-smart-mix').onclick = openSmartMixModal;
+  importForm.onsubmit = async e => {
+    e.preventDefault();
+    const urlOrId = importForm.querySelector('input').value.trim();
+    const btn = importForm.querySelector('button');
+    if (!urlOrId || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = 'Загрузка…';
+    try {
+      const pl = await invoke('add_custom_yt_playlist', { urlOrId });
+      if (current()) openPlaylist(pl, () => renderPlaylists());
+    } catch (err) {
+      showToast(String(err));
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Добавить';
+    }
+  };
 
-    const savedBannerHtml = savedYtPl
-      ? `
-        <div id="saved-yt-hero" class="saved-yt-hero-card">
-          <div>
-            <div style="font-size:11.5px; font-weight:700; color:var(--yt); text-transform:uppercase; letter-spacing:0.05em;">Синхронизация YouTube</div>
-            <div style="font-size:17px; font-weight:700; margin-top:2px;">${esc(savedYtPl.title)}</div>
-            <div class="section-sub" style="margin-top:2px;">Треки по ❤️ из YouTube автоматически попадают сюда</div>
-          </div>
-          <button id="btn-open-saved-yt" type="button" class="primary-btn">Открыть</button>
-        </div>`
-      : '';
-
+  const covers = invoke('get_playlist_cover_overrides').catch(() => ({}));
+  async function section(id, heading, request, local = false) {
+    const host = root.querySelector(id);
+    host.innerHTML = `<p class="section-sub">${heading} · Загрузка…</p>`;
+    let playlists;
+    try {
+      const [items, overrides] = await Promise.all([request, covers]);
+      if (!current()) return;
+      playlists = items.map(item => {
+        if (local) return localDescriptor(item);
+        const cover_url = overrides[playlistKey(item)] || overrides[item.id] || item.cover_url;
+        return { ...item, cover_url };
+      }).filter(p => local || source === 'all' || source === p.source);
+    } catch (err) {
+      if (!current()) return;
+      host.innerHTML = `<p class="section-sub">${heading} · ${esc(String(err))}</p><button class="pill-action-btn">Повторить</button>`;
+      host.querySelector('button').onclick = back;
+      return;
+    }
+    const storageKey = id === '#pl-online' ? 'remote' : id.slice(1);
     const allRenderedPlaylists = [];
     const renderPlGrid = (list) =>
       list
@@ -1777,15 +1941,16 @@ async function renderPlaylists() {
           const badgeCls = isLocal ? 'local' : (p.source === 'vk' ? 'vk' : 'yt');
           const badgeTxt = isLocal ? (p.id === 'local_yt_liked' ? 'YT ❤️' : 'MIX') : (p.source === 'vk' ? 'VK' : 'YT');
           return `
-            <div class="playlist-card" data-pl-idx="${globalIdx}" style="position:relative;">
+            <div class="playlist-card" data-pl-idx="${globalIdx}" tabindex="0" title="${esc(p.title)}">
               <span class="pl-source-badge ${badgeCls}">${badgeTxt}</span>
               <button class="glass-icon-btn pl-cover-edit-btn" data-pl-id="${esc(p.id)}" data-pl-title="${esc(p.title)}" data-pl-local="${isLocal ? '1' : '0'}" title="Сменить обложку" aria-label="Сменить обложку">🖼</button>
               ${isRemovable ? `<button class="glass-icon-btn pl-remove-btn" data-pl-id="${esc(p.id)}" data-pl-local="${isLocal ? '1' : '0'}" title="Удалить плейлист" aria-label="Удалить плейлист">✕</button>` : ''}
               ${p.cover_url
                 ? `<img class="playlist-cover" src="${esc(p.cover_url)}" alt="" loading="lazy" />`
                 : `<div class="playlist-cover playlist-cover-empty">♪</div>`}
-              <div class="playlist-title">${esc(p.title)}</div>
-              <div class="playlist-sub">${esc(p.subtitle)}</div>
+              <div class="playlist-title">${esc(p.leafTitle || p.title)}</div>
+              <div class="playlist-sub">${isLocal ? p.track_count + ' треков' : esc(p.subtitle)}</div>
+              <button type="button" class="pl-play" title="Слушать по порядку" aria-label="Слушать ${esc(p.title)}">▶</button>
             </div>`;
         })
         .join('');
@@ -1795,13 +1960,13 @@ async function renderPlaylists() {
       const loose = [];
       for (const p of list) {
         const rawTitle = String(p.title || '');
-        const sepIdx = rawTitle.indexOf('/');
+        const sepIdx = storagePrefix === 'local' ? rawTitle.indexOf('/') : rawTitle.indexOf(' / ');
         if (sepIdx > 0 && sepIdx < rawTitle.length - 1) {
           const folderName = rawTitle.slice(0, sepIdx).trim();
-          const leafTitle = rawTitle.slice(sepIdx + 1).trim();
+          const leafTitle = rawTitle.slice(sepIdx + (storagePrefix === 'local' ? 1 : 3)).trim();
           if (folderName && leafTitle) {
             if (!folders.has(folderName)) folders.set(folderName, []);
-            folders.get(folderName).push({ ...p, title: leafTitle });
+            folders.get(folderName).push({ ...p, leafTitle });
             continue;
           }
         }
@@ -1833,132 +1998,82 @@ async function renderPlaylists() {
       return folderHtml + looseHtml;
     };
 
-    const localHtml = localMapped.length > 0
-      ? `<div class="section-header" style="margin-top:8px;"><h3>Мои локальные плейлисты</h3></div>${renderFolderedGrid(localMapped, 'local')}`
-      : '';
-
-    const myCards = playlists.length > 0
-      ? `<div class="section-header" style="margin-top:18px;"><h3>VK и YouTube</h3></div>${renderFolderedGrid(playlists, 'remote')}`
-      : `<p class="section-sub" style="margin-top:12px;">Плейлисты VK и YouTube пока не найдены.</p>`;
-
-    const vkSelFiltered = (searchFilter === 'all' || searchFilter === 'vk') ? (vkSelections || []) : [];
-    const ytSelFiltered = (searchFilter === 'all' || searchFilter === 'yt') ? (ytSelections || []) : [];
-
-    const vkSelHtml = vkSelFiltered.length > 0
-      ? `<div class="section-header" style="margin-top:20px;"><h3>Подборки VK (${Math.min(vkSelFiltered.length, 36)})</h3></div><div class="playlist-grid">${renderPlGrid(vkSelFiltered.slice(0, 36))}</div>`
-      : '';
-    const ytSelHtml = ytSelFiltered.length > 0
-      ? `<div class="section-header" style="margin-top:20px;"><h3>Подборки YouTube (${Math.min(ytSelFiltered.length, 36)})</h3></div><div class="playlist-grid">${renderPlGrid(ytSelFiltered.slice(0, 36))}</div>`
-      : '';
-
-    contentEl.innerHTML = `${mobileMusicSubtabsHtml('playlists')}<div class="section-header"><h2>Плейлисты</h2></div>${actionsBarHtml}${savedBannerHtml}${localHtml}${myCards}${vkSelHtml}${ytSelHtml}`;
-    bindMobileSubtabs();
-
-    const openPlaylistObj = async (pl) => {
-      if (pl.access_key === 'local') {
-        renderPlaylistView(pl._localTracks || [], pl.title, {
-          playlist: pl,
-          onBack: () => renderPlaylists(),
-          subtitle: `${(pl._localTracks || []).length} треков · Локальный плейлист`
-        });
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const matches = playlists.filter(pl => `${pl.title} ${pl.subtitle}`.toLowerCase().includes(q));
+      allRenderedPlaylists.length = 0;
+      if (!matches.length) {
+        const hint = q ? 'Совпадений нет' : local
+          ? 'Создайте плейлист или сохраните очередь. Треки VK и YouTube можно объединять.'
+          : 'Список пуст или сервис недоступен';
+        host.innerHTML = local || id === '#pl-online'
+          ? `<p class="section-sub">${heading} · ${hint}</p>` : '';
         return;
       }
-      const plRenderId = ++activeRenderSeq;
-      contentEl.innerHTML = `<div class="section-header"><h2>${esc(pl.title)}</h2></div><p class="section-sub">Загрузка треков...</p>`;
-      const tracks = await invoke('get_playlist_tracks_unified', { playlist: pl });
-      if (plRenderId !== activeRenderSeq) return;
-      renderPlaylistView(tracks, pl.title, {
-        playlist: pl,
-        onBack: () => renderPlaylists()
-      });
-    };
-
-    document.getElementById('btn-create-local-pl')?.addEventListener('click', openCreatePlaylistModal);
-    document.getElementById('btn-open-smart-mix')?.addEventListener('click', openSmartMixModal);
-    document.getElementById('saved-yt-hero')?.addEventListener('click', () => {
-      if (savedYtPl) openPlaylistObj(savedYtPl);
-    });
-
-    const urlInput = document.getElementById('yt-playlist-url');
-    const importBtn = document.getElementById('btn-import-yt-pl');
-    const doImport = async () => {
-      const val = urlInput?.value.trim();
-      if (!val) return;
-      importBtn.disabled = true;
-      importBtn.textContent = 'Тяну треки...';
-      try {
-        const added = await invoke('add_custom_yt_playlist', { urlOrId: val });
-        showToast(`Плейлист добавлен: ${added.title}`);
-        renderPlaylists();
-      } catch (err) {
-        showToast('Ошибка: ' + err);
-        importBtn.disabled = false;
-        importBtn.textContent = '+ Импорт YT';
-      }
-    };
-    importBtn?.addEventListener('click', doImport);
-    urlInput?.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') doImport();
-    });
-
-    contentEl.querySelectorAll('.pl-cover-edit-btn').forEach((btn) => {
-      btn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const plId = btn.dataset.plId;
-        const plTitle = btn.dataset.plTitle || '';
-        const isLocal = btn.dataset.plLocal === '1';
-        openCoverPickerModal(plTitle, async (newUrl) => {
+      host.innerHTML = `<div class="section-header"><h3>${heading} · ${matches.length}</h3></div>` +
+        (q ? `<div class="playlist-grid">${renderPlGrid(matches)}</div>`
+          : renderFolderedGrid(matches, local ? 'local' : storageKey));
+      host.querySelectorAll('.pl-folder-group').forEach(det => {
+        det.addEventListener('toggle', () => {
+          if (!det.isConnected) return;
           try {
-            if (isLocal) {
-              await invoke('update_local_playlist_meta', { id: plId, coverUrl: newUrl });
-            } else {
-              await invoke('set_playlist_cover_override', { playlistId: plId, coverUrl: newUrl });
-            }
-            showToast('Обложка обновлена');
-            renderPlaylists();
-          } catch (err) {
-            showToast('Ошибка: ' + err);
-          }
+            const map = JSON.parse(localStorage.getItem('sd_collapsed_pl_folders') || '{}') || {};
+            if (det.open) delete map[det.dataset.folderKey];
+            else map[det.dataset.folderKey] = 1;
+            localStorage.setItem('sd_collapsed_pl_folders', JSON.stringify(map));
+          } catch {}
         });
       });
-    });
-
-    contentEl.querySelectorAll('.pl-remove-btn').forEach((btn) => {
-      btn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        if (btn.dataset.plLocal === '1') {
-          await invoke('delete_local_playlist', { id: btn.dataset.plId });
-        } else {
-          await invoke('remove_custom_yt_playlist', { playlistId: btn.dataset.plId });
-        }
-        showToast('Плейлист удалён');
-        renderPlaylists();
-      });
-    });
-
-    contentEl.querySelectorAll('.pl-folder-group').forEach((det) => {
-      det.addEventListener('toggle', () => {
-        const fKey = det.dataset.folderKey;
-        if (!fKey) return;
+    };
+    search.addEventListener('input', draw);
+    draw();
+    host.onkeydown = e => {
+      if (e.target.matches('.playlist-card') && ['Enter', ' '].includes(e.key)) {
+        e.preventDefault();
+        e.target.click();
+      }
+    };
+    host.onclick = async e => {
+      const card = e.target.closest('[data-pl-idx]');
+      if (!card) return;
+      const { leafTitle, ...pl } = allRenderedPlaylists[Number(card.dataset.plIdx)];
+      if (e.target.closest('.pl-cover-edit-btn')) {
+        openCoverPickerModal(pl.title, async coverUrl => {
+          try {
+            if (local) await invoke('update_local_playlist_meta', { id: pl.id, coverUrl });
+            else await invoke('set_playlist_cover_override', { playlistId: playlistKey(pl), coverUrl });
+            if (current()) back();
+          } catch (err) { showToast(String(err)); }
+        });
+      } else if (e.target.closest('.pl-remove-btn')) {
+        confirmPlaylistAction(local ? 'Удалить локальный плейлист?' : 'Убрать из коллекции?', pl.title, async () => {
+          if (local) await invoke('delete_local_playlist', { id: pl.id });
+          else await invoke('remove_custom_yt_playlist', { playlistId: pl.id });
+          if (current()) back();
+        });
+      } else if (e.target.closest('.pl-play')) {
+        const btn = card.querySelector('.pl-play');
+        if (btn.disabled) return;
+        btn.disabled = true;
+        btn.textContent = '…';
         try {
-          const map = JSON.parse(localStorage.getItem('sd_collapsed_pl_folders') || '{}') || {};
-          if (det.open) delete map[fKey];
-          else map[fKey] = 1;
-          localStorage.setItem('sd_collapsed_pl_folders', JSON.stringify(map));
-        } catch (_) {}
-      });
-    });
-
-    contentEl.querySelectorAll('.playlist-card').forEach((card) => {
-      card.addEventListener('click', () => {
-        const pl = allRenderedPlaylists[Number(card.dataset.plIdx)];
-        if (pl) openPlaylistObj(pl);
-      });
-    });
-  } catch (err) {
-    if (renderId !== activeRenderSeq) return;
-    contentEl.innerHTML = `<div class="card"><h3>Плейлисты</h3><p class="section-sub">${esc(err)}</p></div>`;
+          const tracks = await invoke('get_playlist_tracks_unified', { playlist: pl });
+          if (!current() || !card.isConnected) return;
+          if (!tracks.length) return showToast('Плейлист пуст или недоступен');
+          await invoke('play_queue', { tracks, startIndex: 0, playlist: pl, shuffle: false });
+        } catch (err) { showToast(String(err)); }
+        finally { btn.disabled = false; btn.textContent = '▶'; }
+      } else {
+        openPlaylist(pl, back);
+      }
+    };
   }
+  await Promise.all([
+    section('#pl-local', 'На этом устройстве', invoke('get_local_playlists'), true),
+    section('#pl-online', 'Моя коллекция', invoke('get_all_playlists')),
+    source !== 'yt' && section('#pl-vk', 'Подборки VK', invoke('get_vk_selections')),
+    source !== 'vk' && section('#pl-yt', 'Подборки YouTube', invoke('get_yt_selections'))
+  ]);
 }
 
 function renderQueue() {
@@ -1994,12 +2109,14 @@ function renderQueue() {
       </div>
       <div class="queue-summary-actions">
         ${hasActive ? '<button id="q-scroll-active" type="button" class="secondary-btn" style="padding:5px 10px; font-size:12px;">К текущему</button>' : ''}
+        <button id="q-save-pl" type="button" class="pill-action-btn">Сохранить как плейлист</button>
         <button id="q-clear-queue" type="button" class="secondary-btn" style="padding:5px 10px; font-size:12px;">${hasActive ? 'Очистить кроме текущего' : 'Очистить очередь'}</button>
       </div>
     </div>
   `;
   contentEl.innerHTML = `<div class="section-header"><h2>Очередь воспроизведения</h2></div>${summaryHtml}${renderTrackList(q, null, { isQueue: true })}`;
   bindTrackClicks(contentEl, q);
+  document.getElementById('q-save-pl').onclick = () => openCreatePlaylistModal({ tracks: q });
 
   // Drag-and-drop reordering in queue
   let dragFromIdx = null;
@@ -2149,8 +2266,11 @@ async function renderOffline() {
     contentEl.querySelectorAll('.off-pl-del').forEach((btn) => {
       btn.addEventListener('click', async (e) => {
         e.stopPropagation();
-        await invoke('remove_offline_playlist', { playlistId: btn.dataset.offPlId });
-        renderOffline();
+        const item = playlists[Number(btn.closest('[data-off-pl]').dataset.offPl)];
+        confirmPlaylistAction('Убрать из офлайна?', item.playlist.title, async () => {
+          await invoke('remove_offline_playlist', { playlist: item.playlist });
+          if (btn.isConnected) renderOffline();
+        });
       });
     });
 
@@ -2162,7 +2282,7 @@ async function renderOffline() {
         renderPlaylistView(item.tracks, item.playlist.title, {
           playlist: item.playlist,
           onBack: () => renderOffline(),
-          allowCacheAll: true
+          allowCacheAll: true, offline: true
         });
       });
     });
@@ -2190,7 +2310,7 @@ async function renderOffline() {
         listEl.innerHTML = renderTrackList(slice, '') + (filtered.length > slice.length
           ? `<div style="display:flex; justify-content:center; margin-top:12px;"><button id="off-load-more" class="pill-action-btn">Показать ещё (${Math.min(filtered.length - slice.length, offPageSize)})</button></div>`
           : '');
-        bindTrackClicks(listEl, slice);
+        bindTrackClicks(listEl, slice, null, filtered);
         document.getElementById('off-load-more')?.addEventListener('click', () => {
           offLimit += offPageSize;
           draw();
@@ -2439,7 +2559,9 @@ async function renderSettings() {
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-game-mode" type="checkbox" ${appConfig.game_mode ? 'checked' : ''} />
             <span>Режим «FPS-буст»: отключает CSS-анимации, чтобы не нагружать GPU в играх</span>
-          </label>
+          </label>` : ''}
+          ${isLinuxDesktop ? `
+          <label><input id="cfg-notify" type="checkbox" ${appConfig.track_notifications ? 'checked' : ''} /> Уведомлять о смене трека</label>
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-hotkeys" type="checkbox" ${appConfig.global_hotkeys ? 'checked' : ''} />
             <span>Глобальные хоткеи KDE (<code>Ctrl+Alt+Space</code> пауза, <code>Ctrl+Alt+←/→</code> треки)</span>
@@ -2456,11 +2578,12 @@ async function renderSettings() {
             <input id="cfg-spin" type="checkbox" ${appConfig.spin_vinyl !== false ? 'checked' : ''} />
             <span>Вращение винила в режиме пластинки</span>
           </label>
-          ${!isAndroidEnv ? `
+          ${isLinuxDesktop ? `
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-tray" type="checkbox" ${appConfig.minimize_to_tray ? 'checked' : ''} />
-            <span>Прятать в системный трей при закрытии вместо kill -9</span>
-          </label>
+            <span>Сворачивать в системный трей при закрытии</span>
+          </label>` : ''}
+          ${!isAndroidEnv ? `
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-autostart" type="checkbox" ${appConfig.autostart ? 'checked' : ''} />
             <span>Автозапуск при старте системы (Windows / Linux)</span>
@@ -2551,6 +2674,7 @@ async function renderSettings() {
       deck_visual: selectedDeckVisual,
       bg_effect: selectedBgEffect,
       game_mode: gm,
+      track_notifications: document.getElementById('cfg-notify')?.checked ?? appConfig.track_notifications ?? false,
       global_hotkeys: document.getElementById('cfg-hotkeys')?.checked ?? appConfig.global_hotkeys ?? false,
       spin_vinyl: document.getElementById('cfg-spin')?.checked ?? true,
       normalize_audio: document.getElementById('cfg-norm')?.checked ?? false,
@@ -2591,12 +2715,18 @@ async function renderSettings() {
   });
 
   document.getElementById('cfg-hotkeys')?.addEventListener('change', async (e) => {
-    await invoke('setup_kde_hotkeys', { enable: e.target.checked });
+    try {
+      await invoke('setup_kde_hotkeys', { enable: e.target.checked });
+    } catch (err) {
+      e.target.checked = !e.target.checked;
+      showToast(String(err));
+      return;
+    }
     await persistSettingsNow();
     showToast(e.target.checked ? 'Глобальные хоткеи KDE включены' : 'Глобальные хоткеи KDE отключены');
   });
 
-  ['cfg-game-mode', 'cfg-spin', 'cfg-norm', 'cfg-tray', 'cfg-cache-tracks'].forEach((id) => {
+  ['cfg-notify', 'cfg-game-mode', 'cfg-spin', 'cfg-norm', 'cfg-tray', 'cfg-cache-tracks'].forEach((id) => {
     document.getElementById(id)?.addEventListener('change', persistSettingsNow);
   });
 
@@ -2886,7 +3016,9 @@ function syncActiveTrackRow() {
   const activeId = playerSnapshot?.current_track?.id ?? null;
   const isPlaying = Boolean(playerSnapshot?.is_playing);
   document.querySelectorAll('.track-row').forEach((row) => {
-    const isActive = activeId !== null && row.dataset.trackId === String(activeId);
+    const isActive = currentView === 'queue'
+      ? Number(row.dataset.idx) === playerSnapshot?.queue_index
+      : activeId !== null && row.dataset.trackId === String(activeId);
     row.classList.toggle('active', isActive);
     const idxEl = row.querySelector('.track-idx');
     if (idxEl) {
@@ -2901,12 +3033,30 @@ function syncActiveTrackRow() {
 }
 
 function applySnapshot(snap) {
+  const previous = playerSnapshot;
   playerSnapshot = snap;
+  if (currentView === 'queue' && (previous?.queue_index !== snap.queue_index ||
+      previous?.queue?.length !== snap.queue.length ||
+      snap.queue.some((t, i) => t.id !== previous?.queue?.[i]?.id))) {
+    renderQueue();
+  }
   const track = snap.current_track;
+  const queuePreview = document.getElementById('deck-queue-preview');
+  if (queuePreview) {
+    queuePreview.onclick = () => switchView('queue');
+    document.getElementById('deck-queue-count').textContent = String(snap.queue.length);
+    const next = snap.queue[(snap.queue_index ?? -1) + 1];
+    const label = snap.shuffle ? 'Случайный порядок' : next ? `Далее · ${next.artist} — ${next.title}` : 'Конец очереди';
+    document.getElementById('deck-queue-next').textContent = label;
+    queuePreview.title = label + ' · Открыть очередь';
+  }
 
-  iconPlay.classList.toggle('hidden', snap.is_playing);
-  iconPause.classList.toggle('hidden', !snap.is_playing);
-  btnPlay.setAttribute('aria-pressed', String(Boolean(snap.is_playing)));
+  const playing = snap.wants_playback ?? snap.is_playing;
+  iconPlay.classList.toggle('hidden', playing);
+  iconPause.classList.toggle('hidden', !playing);
+  btnPlay.setAttribute('aria-pressed', String(playing));
+  btnPlay.title = playing ? 'Пауза' : 'Воспроизвести';
+  btnPlay.setAttribute('aria-label', btnPlay.title);
   btnShuffle.classList.toggle('active', snap.shuffle);
   btnShuffle.setAttribute('aria-pressed', String(Boolean(snap.shuffle)));
   const bitrateBadge = document.getElementById('deck-bitrate');
@@ -2987,6 +3137,7 @@ function applySnapshot(snap) {
   if (track && track.id !== lastRenderedTrackId) {
     lastRenderedTrackId = track.id;
     deckTitle.textContent = track.title;
+    deckTitle.title = track.title;
     deckArtist.textContent = track.artist;
     deckSource.className = 'source-badge ' + track.source;
     deckSource.textContent = track.source === 'vk' ? 'VK Музыка' : 'YouTube Music';
@@ -3176,7 +3327,7 @@ const syncMiniWindow = async () => {
       alwaysOnTop: isMiniMode ? isMiniPinned : false
     });
   } catch (e) {
-    console.error(e);
+    showToast('Мини-плеер: ' + String(e));
   }
 };
 document.getElementById('btn-mini-mode')?.addEventListener('click', () => {
@@ -3343,7 +3494,7 @@ btnYtChip.addEventListener('click', () => {
   else openYtModal();
 });
 
-btnPlay.addEventListener('click', () => invoke('toggle_play'));
+btnPlay.addEventListener('click', () => invoke('toggle_play').catch(err => showToast(String(err))));
 btnNext.addEventListener('click', () => invoke('next_track'));
 btnPrev.addEventListener('click', () => invoke('prev_track'));
 btnShuffle.addEventListener('click', () => invoke('toggle_shuffle'));
@@ -3382,20 +3533,8 @@ document.getElementById('deck-sleep-pill')?.addEventListener('click', async () =
   showToast('Таймер сна отменён');
 });
 
-document.getElementById('btn-deck-save-yt')?.addEventListener('click', async (e) => {
-  const track = playerSnapshot?.current_track;
-  if (!track) return;
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  try {
-    const res = await invoke('save_track_to_yt_playlist', { track });
-    btn.classList.add('active');
-    showToast(`Сохранено в «${res.playlist_title}»: ${res.matched_title}`);
-  } catch (err) {
-    showToast('Ошибка: ' + err);
-  } finally {
-    btn.disabled = false;
-  }
+document.getElementById('btn-deck-save-yt')?.addEventListener('click', () => {
+  if (playerSnapshot?.current_track) openPlaylistPicker(playerSnapshot.current_track);
 });
 
 document.getElementById('btn-deck-save-vk')?.addEventListener('click', async (e) => {
@@ -3948,9 +4087,9 @@ document.addEventListener('keydown', (e) => {
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
   const isInteractiveTarget = tag === 'button' || tag === 'a' || tag === 'summary' || e.target.isContentEditable;
   if (e.code === 'Space') {
-    if (isInteractiveTarget) return;
+    if (e.defaultPrevented || isInteractiveTarget || e.repeat) return;
     e.preventDefault();
-    invoke('toggle_play');
+    btnPlay.click();
   } else if (e.ctrlKey && e.code === 'ArrowRight') {
     e.preventDefault();
     invoke('next_track');
