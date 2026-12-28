@@ -55,6 +55,10 @@ pub struct PlayerSnapshot {
     pub queue: Vec<Track>,
     pub queue_index: Option<usize>,
     pub sleep_remaining_sec: Option<u64>,
+    #[serde(default)]
+    pub audio_bitrate_kbps: Option<u32>,
+    #[serde(default)]
+    pub audio_codec: Option<String>,
 }
 
 impl Default for PlayerSnapshot {
@@ -71,6 +75,8 @@ impl Default for PlayerSnapshot {
             queue: Vec::new(),
             queue_index: None,
             sleep_remaining_sec: None,
+            audio_bitrate_kbps: None,
+            audio_codec: None,
         }
     }
 }

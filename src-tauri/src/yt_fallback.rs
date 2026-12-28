@@ -531,7 +531,7 @@ pub async fn resolve_stream_fallback(
     proxy: &ProxyConfig,
 ) -> anyhow::Result<(String, String)> {
     let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ScoutDeck/2.0";
-    let client = crate::config::build_client(proxy, ua)?;
+    let client = crate::config::build_fast_client(proxy, ua)?;
 
     let piped_list = piped_store().read().await.clone();
     for base in &piped_list {

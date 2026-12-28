@@ -1,6 +1,6 @@
 [package]
 name = "scoutdeck"
-version = "2.1.0"
+version = "2.1.1"
 description = "Seamless unified music player for VK Music and YouTube Music"
 authors = ["littlescout"]
 edition = "2021"

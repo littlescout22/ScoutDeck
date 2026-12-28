@@ -278,6 +278,37 @@ fn mood_keywords(mood: &str) -> &'static [&'static str] {
     }
 }
 
+pub fn mood_search_queries(mood: &str, seed_artists: &[String]) -> Vec<String> {
+    let mood_tag = match mood {
+        "chill" => "chill lofi indie",
+        "energy" => "phonk rock energy",
+        "workout" => "workout bass gym",
+        "focus" => "instrumental ambient focus",
+        "night" => "synthwave night drive",
+        "party" => "dance club house",
+        "nostalgia" => "retro classic hits",
+        _ => "music mix",
+    };
+
+    let mut queries = Vec::new();
+    for artist in seed_artists.iter().take(2) {
+        let a = artist.trim();
+        if !a.is_empty() {
+            if mood == "mix" || mood.is_empty() {
+                queries.push(format!("{a} similar songs"));
+            } else {
+                queries.push(format!("{a} {mood_tag}"));
+            }
+        }
+    }
+    queries.push(format!("{mood_tag} playlist"));
+    if queries.len() < 2 {
+        queries.push(format!("new {mood_tag} 2025"));
+    }
+    queries.truncate(3);
+    queries
+}
+
 /// Lightweight O(n) local heuristic scorer for smart auto-playlists.
 /// Zero ML / zero heavy CPU work.
 pub fn build_smart_playlist(
@@ -287,6 +318,7 @@ pub fn build_smart_playlist(
     mood: &str,
     limit: usize,
     source_filter: &str,
+    novelty: &str,
 ) -> Vec<Track> {
     use rand::Rng;
 
@@ -295,7 +327,7 @@ pub fn build_smart_playlist(
         .iter()
         .map(|t| t.artist.to_lowercase())
         .collect();
-    let recent_ids: HashSet<String> = recent_tracks.iter().take(6).map(|t| t.id.clone()).collect();
+    let recent_ids: HashSet<String> = recent_tracks.iter().take(12).map(|t| t.id.clone()).collect();
 
     let mut seen = HashSet::new();
     let mut rng = rand::thread_rng();
@@ -312,18 +344,49 @@ pub fn build_smart_playlist(
         }
 
         let hay = format!("{} {} {}", t.title, t.artist, t.album.as_deref().unwrap_or("")).to_lowercase();
-        let mut score: f32 = rng.gen_range(0.0..1.8);
+        let mut score: f32 = rng.gen_range(0.0..2.0);
+        let is_liked = t.liked || liked_ids.contains(&t.id);
+        let is_recent_artist = recent_artists.contains(&t.artist.to_lowercase());
+        let is_recent_track = recent_ids.contains(&t.id);
 
-        if t.liked || liked_ids.contains(&t.id) {
-            score += 2.6;
+        match novelty {
+            "familiar" => {
+                if is_liked {
+                    score += 3.6;
+                }
+                if is_recent_artist {
+                    score += 2.2;
+                }
+                if is_recent_track {
+                    score -= 0.8;
+                }
+            }
+            "new" => {
+                if is_liked {
+                    score -= 2.0;
+                }
+                if is_recent_track {
+                    score -= 5.0;
+                } else {
+                    score += 2.0;
+                }
+                if !is_recent_artist {
+                    score += 1.4;
+                }
+            }
+            _ => {
+                if is_liked {
+                    score += 2.4;
+                }
+                if is_recent_artist {
+                    score += 1.6;
+                }
+                if is_recent_track {
+                    score -= 2.4;
+                }
+            }
         }
-        if recent_artists.contains(&t.artist.to_lowercase()) {
-            score += 1.8;
-        }
-        if recent_ids.contains(&t.id) {
-            // Slight cooldown for just-played tracks so the mix feels fresh
-            score -= 2.2;
-        }
+
         for kw in keywords {
             if hay.contains(kw) {
                 score += 4.0;
@@ -425,7 +488,7 @@ mod tests {
             mk_track("2", "Soft Piano Rain", "Artist B", Source::Yt, false, 220),
             mk_track("3", "Gym Bass Power", "Artist C", Source::Yt, true, 180),
         ];
-        let res = build_smart_playlist(pool, &[], &HashSet::new(), "chill", 10, "all");
+        let res = build_smart_playlist(pool, &[], &HashSet::new(), "chill", 10, "all", "balanced");
         assert_eq!(res.len(), 3);
         assert_eq!(res[0].id, "2", "chill mood should rank Soft Piano Rain first");
 
@@ -439,6 +502,7 @@ mod tests {
             "chill",
             10,
             "vk",
+            "balanced",
         );
         assert_eq!(vk_only.len(), 1);
         assert_eq!(vk_only[0].source, Source::Vk);

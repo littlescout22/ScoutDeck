@@ -2,6 +2,7 @@
 
 mod audio_cache;
 mod config;
+mod inhibit;
 mod lyrics;
 mod models;
 mod mpris;
@@ -13,6 +14,8 @@ mod updater;
 mod vkmusic;
 mod warp_manager;
 mod yt_fallback;
+mod yt_perf;
+mod yt_proxy;
 mod ytmusic;
 
 use crate::config::{load_config, load_session, mpv_proxy_arg, save_config, save_session, LastSession};
@@ -28,7 +31,20 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri::{WebviewUrl, WebviewWindowBuilder};
 use tokio::sync::{mpsc, Mutex, RwLock};
 
-type StreamCacheMap = std::collections::HashMap<String, (String, String, Option<String>, std::time::Instant)>;
+const STREAM_CACHE_TTL_SECS: u64 = 1500;
+const TOGGLE_DEBOUNCE_MS: u64 = 320;
+
+#[derive(Clone)]
+struct CachedStreamEntry {
+    url: String,
+    ua: String,
+    proxy: Option<String>,
+    profile: String,
+    is_opus: bool,
+    inserted_at: std::time::Instant,
+}
+
+type StreamCacheMap = std::collections::HashMap<String, CachedStreamEntry>;
 
 struct AppState {
     config: Arc<RwLock<AppConfig>>,
@@ -45,9 +61,11 @@ struct AppState {
     has_loaded: AtomicBool,
     play_generation: AtomicU64,
     resolving_generation: AtomicU64,
+    last_toggle_at: Arc<Mutex<Option<std::time::Instant>>>,
     mpv: MpvEngine,
     mpris: Arc<Mutex<Option<MprisServer>>>,
     tray: TrayHandle,
+    inhibit: Arc<inhibit::SleepInhibitor>,
     warp: Arc<warp_manager::WarpManager>,
     app_handle: AppHandle,
 }
@@ -216,15 +234,37 @@ async fn emit_snapshot(state: &AppState) {
         eq_preset: cfg.eq_preset,
     });
 
+    let inhibit_on = snap.is_playing && !snap.is_buffering;
+    let inhib = state.inhibit.clone();
+    tauri::async_runtime::spawn(async move {
+        inhib.set_inhibited(inhibit_on).await;
+    });
+
     if let Some(m) = state.mpris.lock().await.as_ref() {
         m.notify_changed().await;
+    }
+}
+
+fn proxy_cfg_for_playback(
+    playback_proxy: Option<&str>,
+    fallback: &crate::models::ProxyConfig,
+) -> crate::models::ProxyConfig {
+    match playback_proxy {
+        Some("") => crate::models::ProxyConfig {
+            mode: crate::models::ProxyMode::Direct,
+            url: String::new(),
+        },
+        Some(url) => crate::models::ProxyConfig {
+            mode: crate::models::ProxyMode::Custom,
+            url: url.to_string(),
+        },
+        None => fallback.clone(),
     }
 }
 
 async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), String> {
     let my_gen = state.play_generation.fetch_add(1, Ordering::SeqCst) + 1;
     state.resolving_generation.store(my_gen, Ordering::SeqCst);
-    state.mpv.send(MpvCmd::Stop);
 
     let mut track = {
         let mut snap = state.snapshot.write().await;
@@ -250,6 +290,9 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
         let mut sh = state.shuffle_state.lock().await;
         sh.record_played(&track.id);
     }
+    if track.source == Source::Yt {
+        yt_perf::start(&track.id, my_gen);
+    }
     emit_snapshot(state).await;
 
     let cfg = state.config.read().await.clone();
@@ -258,6 +301,9 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
 
     let resolve_res: Result<(String, Option<String>, Option<String>, bool), String> =
         if let Some(path) = local_cached {
+            if track.source == Source::Yt {
+                yt_perf::mark_stream_resolved(my_gen, 0, true, "CACHE", "offline");
+            }
             Ok((path.to_string_lossy().into_owned(), None, None, true))
         } else {
             let res: Result<(String, Option<String>, Option<String>), String> = match track.source
@@ -282,29 +328,162 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
                 }
                 .await,
                 Source::Yt => async {
+                    let t_resolve = std::time::Instant::now();
                     let cached = {
                         let cache = state.stream_cache.read().await;
-                        cache.get(&track.id).and_then(|(u, ua, px, ts)| {
-                            if ts.elapsed().as_secs() < 600 {
-                                Some((u.clone(), ua.clone(), px.clone()))
+                        cache.get(&track.id).and_then(|e| {
+                            if e.inserted_at.elapsed().as_secs() < STREAM_CACHE_TTL_SECS {
+                                Some(e.clone())
                             } else {
                                 None
                             }
                         })
                     };
-                    let (url, ua, playback_proxy) = if let Some(hit) = cached {
-                        hit
-                    } else {
-                        let res = resolve_yt_stream_smart(&state.app_handle, &track.id, &cfg.proxies.yt)
+
+                    let mut chosen: Option<(String, String, Option<String>, String, bool)> = None;
+                    if let Some(hit) = cached {
+                        let elapsed = t_resolve.elapsed().as_millis() as i64;
+                        let mode = if hit.is_opus { "opus" } else { "direct" };
+                        yt_perf::mark_stream_resolved(my_gen, elapsed, true, "CACHE", mode);
+                        let probe_proxy = proxy_cfg_for_playback(hit.proxy.as_deref(), &cfg.proxies.yt);
+                        let (probe_status, probe_ttfb) =
+                            ytmusic::probe_stream_playable(&hit.url, &hit.ua, &probe_proxy).await;
+                        yt_perf::record_network(my_gen, -1, probe_ttfb, probe_status);
+                        if probe_status == 403 || probe_status == 401 || probe_status == 410 {
+                            ytmusic::mark_profile_blocked(
+                                &hit.profile,
+                                std::time::Duration::from_secs(900),
+                            )
+                            .await;
+                            state.stream_cache.write().await.remove(&track.id);
+                            yt_perf::bump_retry(my_gen, &format!("cached_http_{probe_status}"));
+                        } else {
+                            chosen = Some((hit.url, hit.ua, hit.proxy, hit.profile, hit.is_opus));
+                        }
+                    }
+
+                    if chosen.is_none() {
+                        let t_net = std::time::Instant::now();
+                        let mut final_res = match resolve_yt_stream_smart_detailed(
+                            &state.app_handle,
+                            &track.id,
+                            &cfg.proxies.yt,
+                            true,
+                        )
+                        .await
+                        {
+                            Ok(r) => r,
+                            Err(e) => {
+                                let msg = e.to_string();
+                                yt_perf::finish_with_error(my_gen, &msg);
+                                return Err(msg);
+                            }
+                        };
+                        let elapsed = t_net.elapsed().as_millis() as i64;
+                        let mode = if final_res.is_opus { "opus" } else { "direct" };
+                        yt_perf::mark_stream_resolved(
+                            my_gen,
+                            elapsed,
+                            false,
+                            &final_res.profile,
+                            mode,
+                        );
+                        yt_perf::record_network(
+                            my_gen,
+                            final_res.dns_tls_ms,
+                            -1,
+                            final_res.http_status,
+                        );
+
+                        for attempt in 0..2 {
+                            if !final_res.url.starts_with("http") || final_res.profile == "FALLBACK" {
+                                break;
+                            }
+                            let probe_proxy =
+                                proxy_cfg_for_playback(final_res.playback_proxy.as_deref(), &cfg.proxies.yt);
+                            let (probe_status, probe_ttfb) = ytmusic::probe_stream_playable(
+                                &final_res.url,
+                                &final_res.ua,
+                                &probe_proxy,
+                            )
+                            .await;
+                            yt_perf::record_network(
+                                my_gen,
+                                final_res.dns_tls_ms,
+                                probe_ttfb,
+                                probe_status,
+                            );
+                            if probe_status != 403 && probe_status != 401 && probe_status != 410 {
+                                break;
+                            }
+                            ytmusic::mark_profile_blocked(
+                                &final_res.profile,
+                                std::time::Duration::from_secs(900),
+                            )
+                            .await;
+                            yt_perf::bump_retry(my_gen, &format!("preflight_http_{probe_status}"));
+                            if attempt == 1 {
+                                break;
+                            }
+                            let t_retry = std::time::Instant::now();
+                            if let Ok(next_res) = resolve_yt_stream_smart_detailed(
+                                &state.app_handle,
+                                &track.id,
+                                &cfg.proxies.yt,
+                                false,
+                            )
                             .await
-                            .map_err(|e| e.to_string())?;
+                            {
+                                let s_elapsed = t_retry.elapsed().as_millis() as i64;
+                                let s_mode = if next_res.is_opus { "opus" } else { "direct" };
+                                yt_perf::mark_stream_resolved(
+                                    my_gen,
+                                    s_elapsed,
+                                    false,
+                                    &next_res.profile,
+                                    s_mode,
+                                );
+                                final_res = next_res;
+                            } else {
+                                break;
+                            }
+                        }
+
                         state.stream_cache.write().await.insert(
                             track.id.clone(),
-                            (res.0.clone(), res.1.clone(), res.2.clone(), std::time::Instant::now()),
+                            CachedStreamEntry {
+                                url: final_res.url.clone(),
+                                ua: final_res.ua.clone(),
+                                proxy: final_res.playback_proxy.clone(),
+                                profile: final_res.profile.clone(),
+                                is_opus: final_res.is_opus,
+                                inserted_at: std::time::Instant::now(),
+                            },
                         );
-                        res
+                        chosen = Some((
+                            final_res.url,
+                            final_res.ua,
+                            final_res.playback_proxy,
+                            final_res.profile,
+                            final_res.is_opus,
+                        ));
+                    }
+
+                    let (url, ua, playback_proxy, _, _) =
+                        chosen.ok_or_else(|| "Не удалось получить поток YouTube Music".to_string())?;
+                    #[cfg(not(target_os = "android"))]
+                    let (final_url, final_proxy) = if url.contains("googlevideo.com") {
+                        let up_cfg = proxy_cfg_for_playback(playback_proxy.as_deref(), &cfg.proxies.yt);
+                        match yt_proxy::register_stream(url.clone(), ua.clone(), up_cfg).await {
+                            Ok(local_url) => (local_url, Some(String::new())),
+                            Err(_) => (url, playback_proxy),
+                        }
+                    } else {
+                        (url, playback_proxy)
                     };
-                    Ok((url, playback_proxy, Some(ua)))
+                    #[cfg(target_os = "android")]
+                    let (final_url, final_proxy) = (url, playback_proxy);
+                    Ok((final_url, final_proxy, Some(ua)))
                 }
                 .await,
             };
@@ -373,6 +552,9 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
         }
     }
 
+    if state.has_loaded.load(Ordering::Relaxed) {
+        state.mpv.send(MpvCmd::FadeOutForSwitch);
+    }
     state.has_loaded.store(true, Ordering::Relaxed);
     state.mpv.send(MpvCmd::SetMetadata {
         title: track_for_cache.title.clone(),
@@ -480,22 +662,36 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
         }
         ids
     };
+    let app_for_prefetch = state.app_handle.clone();
     for nid in next_yt_ids {
         let cache_arc = state.stream_cache.clone();
         let yt_proxy = cfg.proxies.yt.clone();
+        let app_ref = app_for_prefetch.clone();
         tauri::async_runtime::spawn(async move {
+            // Wait 1.5s so current track gets full startup bandwidth (Android parity)
+            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+            if app_ref.state::<Arc<AppState>>().play_generation.load(Ordering::SeqCst) != my_gen {
+                return;
+            }
             let already = cache_arc
                 .read()
                 .await
                 .get(&nid)
-                .map(|(_, _, _, ts)| ts.elapsed().as_secs() < 1500)
+                .map(|e| e.inserted_at.elapsed().as_secs() < STREAM_CACHE_TTL_SECS)
                 .unwrap_or(false);
             if !already {
-                if let Ok((u, ua, px)) = ytmusic::resolve_stream_with_route(&nid, &yt_proxy).await {
-                    cache_arc
-                        .write()
-                        .await
-                        .insert(nid, (u, ua, px, std::time::Instant::now()));
+                if let Ok(res) = ytmusic::resolve_stream_detailed(&nid, &yt_proxy, true, 0).await {
+                    cache_arc.write().await.insert(
+                        nid,
+                        CachedStreamEntry {
+                            url: res.url,
+                            ua: res.ua,
+                            proxy: res.playback_proxy,
+                            profile: res.profile,
+                            is_opus: res.is_opus,
+                            inserted_at: std::time::Instant::now(),
+                        },
+                    );
                 }
             }
         });
@@ -555,9 +751,9 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
             }
             let cached_url = {
                 let cache = cache_arc.read().await;
-                cache.get(&next_t.id).and_then(|(u, ua, _, ts)| {
-                    if ts.elapsed().as_secs() < 1500 {
-                        Some((u.clone(), ua.clone()))
+                cache.get(&next_t.id).and_then(|e| {
+                    if e.inserted_at.elapsed().as_secs() < STREAM_CACHE_TTL_SECS {
+                        Some((e.url.clone(), e.ua.clone()))
                     } else {
                         None
                     }
@@ -566,13 +762,20 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
             let resolved = if let Some(hit) = cached_url {
                 Ok(hit)
             } else {
-                match ytmusic::resolve_stream_with_route(&next_t.id, &yt_proxy).await {
-                    Ok((u, ua, px)) => {
+                match ytmusic::resolve_stream_detailed(&next_t.id, &yt_proxy, true, 0).await {
+                    Ok(r) => {
                         cache_arc.write().await.insert(
                             next_t.id.clone(),
-                            (u.clone(), ua.clone(), px, std::time::Instant::now()),
+                            CachedStreamEntry {
+                                url: r.url.clone(),
+                                ua: r.ua.clone(),
+                                proxy: r.playback_proxy,
+                                profile: r.profile,
+                                is_opus: r.is_opus,
+                                inserted_at: std::time::Instant::now(),
+                            },
                         );
-                        Ok((u, ua))
+                        Ok((r.url, r.ua))
                     }
                     Err(e) => Err(e),
                 }
@@ -844,6 +1047,37 @@ async fn enqueue_next(track: Track, state: State<'_, Arc<AppState>>) -> Result<(
 }
 
 #[tauri::command]
+async fn reorder_queue(
+    from: usize,
+    to: usize,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    {
+        let mut snap = state.snapshot.write().await;
+        let len = snap.queue.len();
+        if from >= len || to >= len || from == to {
+            return Ok(());
+        }
+        let item = snap.queue.remove(from);
+        snap.queue.insert(to, item);
+        if let Some(cur) = snap.queue_index {
+            snap.queue_index = Some(if cur == from {
+                to
+            } else if from < cur && cur <= to {
+                cur - 1
+            } else if to <= cur && cur < from {
+                cur + 1
+            } else {
+                cur
+            });
+        }
+    }
+    emit_snapshot(&state).await;
+    persist_session_now(&state).await;
+    Ok(())
+}
+
+#[tauri::command]
 async fn remove_from_queue(index: usize, state: State<'_, Arc<AppState>>) -> Result<(), String> {
     {
         let mut snap = state.snapshot.write().await;
@@ -1009,9 +1243,9 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
             Source::Yt => {
                 let cached = {
                     let cache = state.stream_cache.read().await;
-                    cache.get(&track.id).and_then(|(u, ua, _, ts)| {
-                        if ts.elapsed().as_secs() < 1500 {
-                            Some((u.clone(), ua.clone()))
+                    cache.get(&track.id).and_then(|e| {
+                        if e.inserted_at.elapsed().as_secs() < STREAM_CACHE_TTL_SECS {
+                            Some((e.url.clone(), e.ua.clone()))
                         } else {
                             None
                         }
@@ -1020,14 +1254,21 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
                 let (u, ua) = if let Some(hit) = cached {
                     hit
                 } else {
-                    let (u, ua, px) = ytmusic::resolve_stream_with_route(&track.id, &cfg.proxies.yt)
+                    let r = ytmusic::resolve_stream_detailed(&track.id, &cfg.proxies.yt, true, 0)
                         .await
                         .map_err(|e| e.to_string())?;
                     state.stream_cache.write().await.insert(
                         track.id.clone(),
-                        (u.clone(), ua.clone(), px, std::time::Instant::now()),
+                        CachedStreamEntry {
+                            url: r.url.clone(),
+                            ua: r.ua.clone(),
+                            proxy: r.playback_proxy,
+                            profile: r.profile,
+                            is_opus: r.is_opus,
+                            inserted_at: std::time::Instant::now(),
+                        },
                     );
-                    (u, ua)
+                    (r.url, r.ua)
                 };
                 (u, ua, cfg.proxies.yt.clone())
             }
@@ -1284,6 +1525,15 @@ async fn play_queue(
 
 #[tauri::command]
 async fn toggle_play(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    {
+        let mut last = state.last_toggle_at.lock().await;
+        if let Some(prev) = *last {
+            if prev.elapsed().as_millis() < TOGGLE_DEBOUNCE_MS as u128 {
+                return Ok(());
+            }
+        }
+        *last = Some(std::time::Instant::now());
+    }
     if !state.has_loaded.load(Ordering::Relaxed) {
         let idx = state.snapshot.read().await.queue_index;
         if let Some(i) = idx {
@@ -1300,7 +1550,7 @@ async fn toggle_play(state: State<'_, Arc<AppState>>) -> Result<(), String> {
         snap.is_playing
     };
     state.user_paused.store(!is_playing, Ordering::SeqCst);
-    state.mpv.send(MpvCmd::SetPause(!is_playing));
+    state.mpv.send(MpvCmd::FadePause(!is_playing));
     emit_snapshot(&state).await;
     Ok(())
 }
@@ -1590,11 +1840,22 @@ async fn get_home(state: State<'_, Arc<AppState>>) -> Result<HomeData, String> {
             }
         }
 
+        let local_yt_liked = smart_playlists::local_yt_liked_ids();
+        let mut yt_liked = yt_liked;
+        let mut yt_charts = yt_charts_res.unwrap_or_default();
+        for t in &mut yt_liked {
+            t.liked = true;
+        }
+        for t in &mut yt_charts {
+            if local_yt_liked.contains(&t.id) || yt_liked.iter().any(|l| l.id == t.id) {
+                t.liked = true;
+            }
+        }
         Ok(HomeData {
             vk_my: my_res.unwrap_or_default(),
             vk_recs: rec_res.unwrap_or_default(),
             yt_liked,
-            yt_charts: yt_charts_res.unwrap_or_default(),
+            yt_charts,
             yt_jams,
             vk_logged_in: true,
             yt_logged_in,
@@ -1605,11 +1866,22 @@ async fn get_home(state: State<'_, Arc<AppState>>) -> Result<HomeData, String> {
         let (my_res, yt_liked, yt_charts_res, yt_jams) =
             tokio::join!(my_fut, yt_liked_fut, yt_charts_fut, yt_jams_fut);
         let vk_error = my_res.as_ref().err().map(|e| e.to_string());
+        let local_yt_liked = smart_playlists::local_yt_liked_ids();
+        let mut yt_liked = yt_liked;
+        let mut yt_charts = yt_charts_res.unwrap_or_default();
+        for t in &mut yt_liked {
+            t.liked = true;
+        }
+        for t in &mut yt_charts {
+            if local_yt_liked.contains(&t.id) || yt_liked.iter().any(|l| l.id == t.id) {
+                t.liked = true;
+            }
+        }
         Ok(HomeData {
             vk_my: my_res.unwrap_or_default(),
             vk_recs: Vec::new(),
             yt_liked,
-            yt_charts: yt_charts_res.unwrap_or_default(),
+            yt_charts,
             yt_jams,
             vk_logged_in: true,
             yt_logged_in,
@@ -1618,16 +1890,139 @@ async fn get_home(state: State<'_, Arc<AppState>>) -> Result<HomeData, String> {
     } else {
         let (yt_liked, yt_charts_res, yt_jams) =
             tokio::join!(yt_liked_fut, yt_charts_fut, yt_jams_fut);
+        let local_yt_liked = smart_playlists::local_yt_liked_ids();
+        let mut yt_liked = yt_liked;
+        let mut yt_charts = yt_charts_res.unwrap_or_default();
+        for t in &mut yt_liked {
+            t.liked = true;
+        }
+        for t in &mut yt_charts {
+            if local_yt_liked.contains(&t.id) || yt_liked.iter().any(|l| l.id == t.id) {
+                t.liked = true;
+            }
+        }
         Ok(HomeData {
             vk_my: Vec::new(),
             vk_recs: Vec::new(),
             yt_liked,
-            yt_charts: yt_charts_res.unwrap_or_default(),
+            yt_charts,
             yt_jams,
             vk_logged_in: false,
             yt_logged_in,
             vk_error: None,
         })
+    }
+}
+
+#[derive(serde::Serialize)]
+struct SearchDetailedResult {
+    tracks: Vec<Track>,
+    vk_count: usize,
+    yt_count: usize,
+    vk_error: Option<String>,
+    yt_error: Option<String>,
+}
+
+async fn run_search_detailed(
+    query: &str,
+    source: &str,
+    state: &Arc<AppState>,
+) -> SearchDetailedResult {
+    let q = query.trim();
+    if q.is_empty() {
+        return SearchDetailedResult {
+            tracks: Vec::new(),
+            vk_count: 0,
+            yt_count: 0,
+            vk_error: None,
+            yt_error: None,
+        };
+    }
+
+    let cfg = state.config.read().await.clone();
+    let want_vk = source == "all" || source == "vk";
+    let want_yt = source == "all" || source == "yt";
+
+    let vk_fut = async {
+        if !want_vk {
+            return (Vec::new(), None);
+        }
+        let token = match ensure_vk_token(state).await {
+            Ok(tok) => tok,
+            Err(err) => return (Vec::new(), Some(err)),
+        };
+        match vkmusic::search(&token, q, 25, &cfg.proxies.vk).await {
+            Ok(list) => (list, None),
+            Err(err1) => {
+                // Retry once after refreshing token via vk_cookie
+                if let Some(cookie) = cfg.vk_cookie.as_deref() {
+                    if let Ok((new_tok, uid)) =
+                        vkmusic::fetch_web_token(cookie, &cfg.proxies.vk).await
+                    {
+                        {
+                            let mut w = state.config.write().await;
+                            w.vk_token = Some(new_tok.clone());
+                            if uid.is_some() {
+                                w.vk_user_id = uid;
+                            }
+                            let _ = save_config(&w);
+                        }
+                        if let Ok(list) = vkmusic::search(&new_tok, q, 25, &cfg.proxies.vk).await {
+                            return (list, None);
+                        }
+                    }
+                }
+                (Vec::new(), Some(err1.to_string()))
+            }
+        }
+    };
+
+    let yt_fut = async {
+        if !want_yt {
+            return (Vec::new(), None);
+        }
+        match ytmusic::search(q, &cfg.proxies.yt).await {
+            Ok(mut list) => {
+                let local_yt_liked = smart_playlists::local_yt_liked_ids();
+                for t in &mut list {
+                    if local_yt_liked.contains(&t.id) {
+                        t.liked = true;
+                    }
+                }
+                (list, None)
+            }
+            Err(err) => (Vec::new(), Some(err.to_string())),
+        }
+    };
+
+    let ((vk_res, vk_error), (yt_res, yt_error)) = tokio::join!(vk_fut, yt_fut);
+    let vk_count = vk_res.len();
+    let yt_count = yt_res.len();
+
+    let tracks = if source == "vk" {
+        vk_res
+    } else if source == "yt" {
+        yt_res
+    } else {
+        let mut merged = Vec::with_capacity(vk_count + yt_count);
+        let max_len = vk_count.max(yt_count);
+        for i in 0..max_len {
+            if let Some(t) = vk_res.get(i) {
+                merged.push(t.clone());
+            }
+            if let Some(t) = yt_res.get(i) {
+                merged.push(t.clone());
+            }
+        }
+        merged
+    };
+
+    SearchDetailedResult {
+        tracks,
+        vk_count,
+        yt_count,
+        vk_error,
+        yt_error,
     }
 }
 
@@ -1637,55 +2032,18 @@ async fn search_all(
     source: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<Track>, String> {
-    let q = query.trim();
-    if q.is_empty() {
-        return Ok(Vec::new());
-    }
-    let cfg = state.config.read().await.clone();
     let mode = source.unwrap_or_else(|| "all".to_string());
+    Ok(run_search_detailed(&query, &mode, state.inner()).await.tracks)
+}
 
-    let want_vk = (mode == "all" || mode == "vk") && cfg.vk_token.is_some();
-    let want_yt = mode == "all" || mode == "yt";
-
-    let vk_fut = async {
-        if want_vk {
-            vkmusic::search(cfg.vk_token.as_deref().unwrap(), q, 25, &cfg.proxies.vk)
-                .await
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        }
-    };
-
-    let yt_fut = async {
-        if want_yt {
-            ytmusic::search(q, &cfg.proxies.yt).await.unwrap_or_default()
-        } else {
-            Vec::new()
-        }
-    };
-
-    let (vk_res, yt_res) = tokio::join!(vk_fut, yt_fut);
-
-    if mode == "vk" {
-        return Ok(vk_res);
-    }
-    if mode == "yt" {
-        return Ok(yt_res);
-    }
-
-    // Interleave VK and YT results seamlessly
-    let mut merged = Vec::with_capacity(vk_res.len() + yt_res.len());
-    let max_len = vk_res.len().max(yt_res.len());
-    for i in 0..max_len {
-        if let Some(t) = yt_res.get(i) {
-            merged.push(t.clone());
-        }
-        if let Some(t) = vk_res.get(i) {
-            merged.push(t.clone());
-        }
-    }
-    Ok(merged)
+#[tauri::command]
+async fn search_all_detailed(
+    query: String,
+    source: Option<String>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<SearchDetailedResult, String> {
+    let mode = source.unwrap_or_else(|| "all".to_string());
+    Ok(run_search_detailed(&query, &mode, state.inner()).await)
 }
 
 #[tauri::command]
@@ -1771,14 +2129,23 @@ async fn get_playlist_tracks_unified(
             .await
             .map_err(|e| e.to_string())
         }
-        Source::Yt => ytmusic::get_playlist_tracks(
-            &playlist.id,
-            cfg.yt_cookie.as_deref(),
-            cfg.yt_sapisid.as_deref(),
-            &cfg.proxies.yt,
-        )
-        .await
-        .map_err(|e| e.to_string()),
+        Source::Yt => {
+            let mut list = ytmusic::get_playlist_tracks(
+                &playlist.id,
+                cfg.yt_cookie.as_deref(),
+                cfg.yt_sapisid.as_deref(),
+                &cfg.proxies.yt,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            let local_yt_liked = smart_playlists::local_yt_liked_ids();
+            for t in &mut list {
+                if local_yt_liked.contains(&t.id) {
+                    t.liked = true;
+                }
+            }
+            Ok(list)
+        }
     }
 }
 
@@ -1798,26 +2165,30 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
         Source::Yt => {
             let liked_now = smart_playlists::toggle_local_yt_liked(track.clone())
                 .map_err(|e| e.to_string())?;
-            // Best-effort sync to remote "ScoutDeck Saved" YouTube playlist when logged in
-            if liked_now {
-                if let (Some(cookie), Some(sapisid)) = (
-                    cfg.yt_cookie.clone().filter(|s| !s.trim().is_empty()),
-                    cfg.yt_sapisid.clone().filter(|s| !s.trim().is_empty()),
-                ) {
-                    let st_sync = state.inner().clone();
-                    let vid = track.id.clone();
-                    let proxy = cfg.proxies.yt.clone();
-                    let saved_id_opt = cfg.saved_yt_playlist_id.clone();
-                    tauri::async_runtime::spawn(async move {
-                        let pl_id = if let Some(id) = saved_id_opt.filter(|s| !s.trim().is_empty()) {
-                            id
-                        } else if let Ok(pls) = ytmusic::get_library_playlists(&cookie, &sapisid, &proxy).await {
+            let (cookie_opt, sapisid_opt) = (
+                cfg.yt_cookie.clone().filter(|s| !s.trim().is_empty()),
+                cfg.yt_sapisid.clone().filter(|s| !s.trim().is_empty()),
+            );
+            if let (Some(cookie), Some(sapisid)) = (cookie_opt, sapisid_opt) {
+                let st_sync = state.inner().clone();
+                let vid = track.id.clone();
+                let proxy = cfg.proxies.yt.clone();
+                let saved_id_opt = cfg.saved_yt_playlist_id.clone();
+                tauri::async_runtime::spawn(async move {
+                    // 1. Sync native YouTube Music Like ("Понравившиеся" / FEmusic_liked_videos)
+                    let like_res = ytmusic::set_like_status(&vid, liked_now, &cookie, &sapisid, &proxy).await;
+
+                    // 2. Sync "ScoutDeck Saved" playlist (add on like, remove on unlike)
+                    let pl_id = if let Some(id) = saved_id_opt.filter(|s| !s.trim().is_empty()) {
+                        Some(id)
+                    } else if liked_now {
+                        if let Ok(pls) = ytmusic::get_library_playlists(&cookie, &sapisid, &proxy).await {
                             if let Some(found) = pls.iter().find(|p| p.title.eq_ignore_ascii_case("ScoutDeck Saved")) {
                                 let id = found.id.clone();
                                 let mut w = st_sync.config.write().await;
                                 w.saved_yt_playlist_id = Some(id.clone());
                                 let _ = save_config(&w);
-                                id
+                                Some(id)
                             } else if let Ok(id) = ytmusic::create_playlist(
                                 "ScoutDeck Saved",
                                 "Треки, сохранённые из ScoutDeck (VK & YouTube)",
@@ -1830,29 +2201,63 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
                                 let mut w = st_sync.config.write().await;
                                 w.saved_yt_playlist_id = Some(id.clone());
                                 let _ = save_config(&w);
-                                id
+                                Some(id)
                             } else {
-                                return;
+                                None
                             }
-                        } else if let Ok(id) = ytmusic::create_playlist(
-                            "ScoutDeck Saved",
-                            "Треки, сохранённые из ScoutDeck (VK & YouTube)",
-                            &cookie,
-                            &sapisid,
-                            &proxy,
-                        )
-                        .await
-                        {
-                            let mut w = st_sync.config.write().await;
-                            w.saved_yt_playlist_id = Some(id.clone());
-                            let _ = save_config(&w);
-                            id
                         } else {
-                            return;
-                        };
-                        let _ = ytmusic::add_to_playlist(&pl_id, &vid, &cookie, &sapisid, &proxy).await;
-                    });
-                }
+                            None
+                        }
+                    } else {
+                        None
+                    };
+
+                    let pl_res = if let Some(id) = pl_id {
+                        if liked_now {
+                            ytmusic::add_to_playlist(&id, &vid, &cookie, &sapisid, &proxy).await
+                        } else {
+                            ytmusic::remove_from_playlist(&id, &vid, None, &cookie, &sapisid, &proxy).await
+                        }
+                    } else {
+                        Ok(())
+                    };
+
+                    let (ok, message) = match (like_res, pl_res) {
+                        (Ok(()), Ok(())) => (
+                            true,
+                            if liked_now {
+                                "Сохранено в «Понравившиеся» YouTube Music".to_string()
+                            } else {
+                                "Удалено из «Понравившихся» YouTube Music".to_string()
+                            },
+                        ),
+                        (Err(e), _) | (_, Err(e)) => (
+                            false,
+                            format!("Сохранено локально, но YouTube не ответил: {e}"),
+                        ),
+                    };
+                    let _ = st_sync.app_handle.emit(
+                        "like-sync-status",
+                        serde_json::json!({
+                            "source": "yt",
+                            "trackId": vid,
+                            "liked": liked_now,
+                            "ok": ok,
+                            "message": message
+                        }),
+                    );
+                });
+            } else {
+                let _ = state.app_handle.emit(
+                    "like-sync-status",
+                    serde_json::json!({
+                        "source": "yt",
+                        "trackId": track.id,
+                        "liked": liked_now,
+                        "ok": false,
+                        "message": "Сохранено локально (войдите в YouTube Music для облачной синхронизации)"
+                    }),
+                );
             }
             liked_now
         }
@@ -1960,18 +2365,114 @@ async fn generate_smart_playlist(
     mood: String,
     limit: Option<usize>,
     source: Option<String>,
+    novelty: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<Track>, String> {
     let recent = state.recent_tracks.read().await.clone();
     let liked_ids = smart_playlists::local_yt_liked_ids();
-    Ok(smart_playlists::build_smart_playlist(
-        pool,
+    let limit = limit.unwrap_or(30).clamp(5, 100);
+    let source_filter = source.as_deref().unwrap_or("all");
+    let novelty_mode = novelty.as_deref().unwrap_or("mix");
+
+    let known_ids: std::collections::HashSet<String> = pool
+        .iter()
+        .map(|t| t.id.clone())
+        .chain(recent.iter().map(|t| t.id.clone()))
+        .chain(liked_ids.iter().cloned())
+        .collect();
+
+    let local_tracks = smart_playlists::build_smart_playlist(
+        pool.clone(),
         &recent,
         &liked_ids,
         mood.as_str(),
-        limit.unwrap_or(30),
-        source.as_deref().unwrap_or("all"),
-    ))
+        limit,
+        source_filter,
+        novelty_mode,
+    );
+
+    let want_yt_discovery = novelty_mode != "familiar" && source_filter != "vk";
+    if !want_yt_discovery {
+        return Ok(local_tracks);
+    }
+
+    // Build seed artists from recent tracks and liked pool tracks
+    let mut seed_artists: Vec<String> = Vec::new();
+    let mut seen_artists: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for t in recent.iter().chain(pool.iter().filter(|t| t.liked)) {
+        let a = t.artist.trim().to_string();
+        if !a.is_empty() && seen_artists.insert(a.to_lowercase()) {
+            seed_artists.push(a);
+            if seed_artists.len() >= 4 {
+                break;
+            }
+        }
+    }
+
+    let queries = smart_playlists::mood_search_queries(mood.as_str(), &seed_artists);
+    let cfg = state.config.read().await.clone();
+
+    let mut discovered: Vec<Track> = Vec::new();
+    let mut seen_new: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for q in queries {
+        if let Ok(found) = ytmusic::search(&q, &cfg.proxies.yt).await {
+            for t in found {
+                if seen_new.insert(t.id.clone()) && !known_ids.contains(&t.id) {
+                    discovered.push(t);
+                }
+            }
+        }
+        if discovered.len() >= limit {
+            break;
+        }
+    }
+
+    use rand::seq::SliceRandom;
+    {
+        let mut rng = rand::thread_rng();
+        discovered.shuffle(&mut rng);
+    }
+
+    if novelty_mode == "new" {
+        let mut out = discovered;
+        if out.len() < limit {
+            for t in local_tracks {
+                if !out.iter().any(|x| x.id == t.id) {
+                    out.push(t);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+        out.truncate(limit);
+        return Ok(out);
+    }
+
+    // Balanced "mix": interleave familiar local tracks (60%) and discovered YouTube tracks (40%)
+    let mut out = Vec::with_capacity(limit);
+    let mut li = 0usize;
+    let mut di = 0usize;
+    while out.len() < limit && (li < local_tracks.len() || di < discovered.len()) {
+        for _ in 0..2 {
+            if out.len() < limit && li < local_tracks.len() {
+                let t = local_tracks[li].clone();
+                li += 1;
+                if !out.iter().any(|x: &Track| x.id == t.id) {
+                    out.push(t);
+                }
+            }
+        }
+        if out.len() < limit && di < discovered.len() {
+            let t = discovered[di].clone();
+            di += 1;
+            if !out.iter().any(|x: &Track| x.id == t.id) {
+                out.push(t);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[derive(serde::Serialize)]
@@ -2337,18 +2838,36 @@ async fn open_external_url(url: String, app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn set_mini_mode(mini: bool, window: tauri::WebviewWindow) -> Result<(), String> {
+async fn set_mini_mode(
+    mini: bool,
+    compact: Option<bool>,
+    always_on_top: Option<bool>,
+    window: tauri::WebviewWindow,
+) -> Result<(), String> {
     #[cfg(not(target_os = "android"))]
     {
         if mini {
             let _ = window.unmaximize();
-            window
-                .set_min_size(Some(tauri::LogicalSize::new(360.0, 620.0)))
-                .map_err(|e| e.to_string())?;
-            window
-                .set_size(tauri::LogicalSize::new(380.0, 740.0))
-                .map_err(|e| e.to_string())?;
+            if compact.unwrap_or(false) {
+                window
+                    .set_min_size(Some(tauri::LogicalSize::new(360.0, 96.0)))
+                    .map_err(|e| e.to_string())?;
+                window
+                    .set_size(tauri::LogicalSize::new(440.0, 124.0))
+                    .map_err(|e| e.to_string())?;
+            } else {
+                window
+                    .set_min_size(Some(tauri::LogicalSize::new(360.0, 620.0)))
+                    .map_err(|e| e.to_string())?;
+                window
+                    .set_size(tauri::LogicalSize::new(380.0, 740.0))
+                    .map_err(|e| e.to_string())?;
+            }
+            if let Some(on_top) = always_on_top {
+                let _ = window.set_always_on_top(on_top);
+            }
         } else {
+            let _ = window.set_always_on_top(false);
             window
                 .set_min_size(Some(tauri::LogicalSize::new(1080.0, 640.0)))
                 .map_err(|e| e.to_string())?;
@@ -2358,7 +2877,7 @@ async fn set_mini_mode(mini: bool, window: tauri::WebviewWindow) -> Result<(), S
         }
     }
     #[cfg(target_os = "android")]
-    let _ = (mini, window);
+    let _ = (mini, compact, always_on_top, window);
     Ok(())
 }
 
@@ -2465,28 +2984,51 @@ async fn resolve_yt_via_android_webview(
     anyhow::bail!("Android WebView stream resolve timeout")
 }
 
+async fn resolve_yt_stream_smart_detailed(
+    app: &AppHandle,
+    video_id: &str,
+    yt_proxy: &crate::models::ProxyConfig,
+    prefer_opus: bool,
+) -> anyhow::Result<ytmusic::ResolvedYtStream> {
+    #[cfg(target_os = "android")]
+    {
+        let _ = app;
+        if let Some((u, ua, px)) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
+            return Ok(ytmusic::ResolvedYtStream {
+                url: u,
+                ua,
+                playback_proxy: px,
+                profile: "INNERTUBE".to_string(),
+                is_opus: prefer_opus,
+                dns_tls_ms: -1,
+                http_status: -1,
+            });
+        }
+        return Ok(ytmusic::ResolvedYtStream {
+            url: format!("webview-yt://{video_id}"),
+            ua: "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36".to_string(),
+            playback_proxy: None,
+            profile: "WEBVIEW".to_string(),
+            is_opus: false,
+            dns_tls_ms: -1,
+            http_status: -1,
+        });
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        ytmusic::resolve_stream_detailed(video_id, yt_proxy, prefer_opus, 0).await
+    }
+}
+
+#[allow(dead_code)]
 async fn resolve_yt_stream_smart(
     app: &AppHandle,
     video_id: &str,
     yt_proxy: &crate::models::ProxyConfig,
 ) -> anyhow::Result<(String, String, Option<String>)> {
-    #[cfg(target_os = "android")]
-    {
-        let _ = app;
-        if let Some((u, ua, px)) = ytmusic::resolve_via_innertube_only(video_id, yt_proxy).await {
-            return Ok((u, ua, px));
-        }
-        return Ok((
-            format!("webview-yt://{video_id}"),
-            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36".to_string(),
-            None,
-        ));
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        let _ = app;
-        ytmusic::resolve_stream_with_route(video_id, yt_proxy).await
-    }
+    let r = resolve_yt_stream_smart_detailed(app, video_id, yt_proxy, true).await?;
+    Ok((r.url, r.ua, r.playback_proxy))
 }
 
 #[cfg(target_os = "android")]
@@ -3001,14 +3543,24 @@ pub fn run() {
                 has_loaded: AtomicBool::new(false),
                 play_generation: AtomicU64::new(0),
                 resolving_generation: AtomicU64::new(0),
+                last_toggle_at: Arc::new(Mutex::new(None)),
                 mpv,
                 mpris: mpris_holder.clone(),
                 tray,
+                inhibit: Arc::new(inhibit::SleepInhibitor::new()),
                 warp: warp.clone(),
                 app_handle: app_handle.clone(),
             });
 
             app.manage(state.clone());
+
+            // Pre-warm DNS + TLS connection pool to YouTube Music in background
+            {
+                let yt_cfg_warm = state.config.try_read().ok().map(|g| g.proxies.yt.clone());
+                if let Some(p) = yt_cfg_warm {
+                    ytmusic::warm_up_async(p);
+                }
+            }
 
             // Start built-in Cloudflare WARP (usque) in background if enabled
             let st_warp = state.clone();
@@ -3183,11 +3735,46 @@ pub fn run() {
                             }
                             emit_snapshot(&st_ev).await;
                         }
+                        PlayerEvent::AudioStarted => {
+                            if st_ev.resolving_generation.load(Ordering::SeqCst) != 0 {
+                                continue;
+                            }
+                            let gen_now = st_ev.play_generation.load(Ordering::SeqCst);
+                            yt_perf::finish_audio_started(gen_now);
+                        }
                         PlayerEvent::TrackEnded => {
                             if st_ev.resolving_generation.load(Ordering::SeqCst) != 0 {
                                 continue;
                             }
                             let _ = advance_or_auto_wave(&st_ev, false).await;
+                        }
+                        PlayerEvent::AudioBitrate(kbps) => {
+                            let changed = {
+                                let mut s = st_ev.snapshot.write().await;
+                                if s.audio_bitrate_kbps != kbps {
+                                    s.audio_bitrate_kbps = kbps;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if changed {
+                                emit_snapshot(&st_ev).await;
+                            }
+                        }
+                        PlayerEvent::AudioCodec(codec) => {
+                            let changed = {
+                                let mut s = st_ev.snapshot.write().await;
+                                if s.audio_codec != codec {
+                                    s.audio_codec = codec;
+                                    true
+                                } else {
+                                    false
+                                }
+                            };
+                            if changed {
+                                emit_snapshot(&st_ev).await;
+                            }
                         }
                         PlayerEvent::Error(err_msg) => {
                             if crate::player::should_ignore_player_error(
@@ -3202,6 +3789,7 @@ pub fn run() {
                                     retried_gen = Some(gen_now);
                                     st_ev.resolving_generation.store(gen_now, Ordering::SeqCst);
                                     st_ev.stream_cache.write().await.remove(&track.id);
+                                    yt_perf::bump_retry(gen_now, &err_msg);
                                     {
                                         let mut s = st_ev.snapshot.write().await;
                                         s.is_buffering = true;
@@ -3213,14 +3801,20 @@ pub fn run() {
                                     let first_err = err_msg.clone();
                                     tauri::async_runtime::spawn(async move {
                                         let yt_proxy = st_retry.config.read().await.proxies.yt.clone();
-                                        let fb_res: anyhow::Result<(String, String, Option<String>)> = {
+                                        let fb_res: anyhow::Result<ytmusic::ResolvedYtStream> = {
                                             #[cfg(target_os = "android")]
                                             {
                                                 match resolve_yt_via_android_webview(&st_retry.app_handle, &tid).await {
-                                                    Ok((u, ua)) => Ok((u, ua, None)),
-                                                    Err(_) => ytmusic::resolve_stream_url_fallback(&tid, &yt_proxy)
-                                                        .await
-                                                        .map(|(u, ua)| (u, ua, mpv_proxy_arg(&yt_proxy))),
+                                                    Ok((u, ua)) => Ok(ytmusic::ResolvedYtStream {
+                                                        url: u,
+                                                        ua,
+                                                        playback_proxy: None,
+                                                        profile: "WEBVIEW".to_string(),
+                                                        is_opus: false,
+                                                        dns_tls_ms: -1,
+                                                        http_status: -1,
+                                                    }),
+                                                    Err(_) => ytmusic::resolve_stream_detailed(&tid, &yt_proxy, false, 1).await,
                                                 }
                                             }
                                             #[cfg(not(target_os = "android"))]
@@ -3229,11 +3823,12 @@ pub fn run() {
                                                     mode: crate::models::ProxyMode::Direct,
                                                     url: String::new(),
                                                 };
-                                                // If proxy/WARP bridge failed to load stream in mpv (e.g. dead local bridge or VPN conflict),
-                                                // retry directly without the local proxy bridge.
-                                                match ytmusic::resolve_stream_with_route_fallback(&tid, &direct_yt).await {
-                                                    Ok((u, ua, _)) => Ok((u, ua, Some(String::new()))),
-                                                    Err(_) => ytmusic::resolve_stream_with_route_fallback(&tid, &yt_proxy).await,
+                                                match ytmusic::resolve_stream_detailed(&tid, &direct_yt, false, 0).await {
+                                                    Ok(mut r) => {
+                                                        r.playback_proxy = Some(String::new());
+                                                        Ok(r)
+                                                    }
+                                                    Err(_) => ytmusic::resolve_stream_detailed(&tid, &yt_proxy, false, 1).await,
                                                 }
                                             }
                                         };
@@ -3244,24 +3839,41 @@ pub fn run() {
                                             Ordering::SeqCst,
                                         );
                                         match fb_res {
-                                            Ok((u, ua, px)) => {
+                                            Ok(r) => {
                                                 if st_retry.play_generation.load(Ordering::SeqCst) != gen_now {
                                                     return;
                                                 }
+                                                let load_url_proxy = if r.url.contains("googlevideo.com") {
+                                                    let up_cfg = proxy_cfg_for_playback(r.playback_proxy.as_deref(), &yt_proxy);
+                                                    match yt_proxy::register_stream(r.url.clone(), r.ua.clone(), up_cfg).await {
+                                                        Ok(lu) => (lu, Some(String::new())),
+                                                        Err(_) => (r.url.clone(), r.playback_proxy.clone()),
+                                                    }
+                                                } else {
+                                                    (r.url.clone(), r.playback_proxy.clone())
+                                                };
                                                 st_retry.stream_cache.write().await.insert(
                                                     tid,
-                                                    (u.clone(), ua.clone(), px.clone(), std::time::Instant::now()),
+                                                    CachedStreamEntry {
+                                                        url: r.url.clone(),
+                                                        ua: r.ua.clone(),
+                                                        proxy: r.playback_proxy.clone(),
+                                                        profile: r.profile,
+                                                        is_opus: r.is_opus,
+                                                        inserted_at: std::time::Instant::now(),
+                                                    },
                                                 );
                                                 st_retry.mpv.send(MpvCmd::Load {
-                                                    url: u,
-                                                    proxy: px,
-                                                    user_agent: Some(ua),
+                                                    url: load_url_proxy.0,
+                                                    proxy: load_url_proxy.1,
+                                                    user_agent: Some(r.ua),
                                                 });
                                             }
                                             Err(fb_err) => {
                                                 if st_retry.play_generation.load(Ordering::SeqCst) != gen_now {
                                                     return;
                                                 }
+                                                yt_perf::finish_with_error(gen_now, &format!("{first_err} | {fb_err}"));
                                                 {
                                                     let mut s = st_retry.snapshot.write().await;
                                                     s.is_buffering = false;
@@ -3279,6 +3891,9 @@ pub fn run() {
                                         }
                                     });
                                     continue;
+                                }
+                                if track.source == Source::Yt {
+                                    yt_perf::finish_with_error(gen_now, &err_msg);
                                 }
                                 {
                                     let mut s = st_ev.snapshot.write().await;
@@ -3509,6 +4124,7 @@ pub fn run() {
             play_queue,
             enqueue_track,
             enqueue_next,
+            reorder_queue,
             remove_from_queue,
             clear_queue,
             get_recent,
@@ -3525,6 +4141,7 @@ pub fn run() {
             cycle_repeat,
             get_home,
             search_all,
+            search_all_detailed,
             get_all_playlists,
             add_custom_yt_playlist,
             remove_custom_yt_playlist,
@@ -3573,4 +4190,28 @@ pub fn run() {
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ProxyConfig, ProxyMode};
+
+    #[test]
+    fn proxy_cfg_for_playback_matches_resolved_route() {
+        let warp_cfg = ProxyConfig {
+            mode: ProxyMode::Warp,
+            url: String::new(),
+        };
+        let direct = proxy_cfg_for_playback(Some(""), &warp_cfg);
+        assert_eq!(direct.mode, ProxyMode::Direct);
+        assert_eq!(direct.url, "");
+
+        let custom = proxy_cfg_for_playback(Some("socks5://127.0.0.1:10808"), &warp_cfg);
+        assert_eq!(custom.mode, ProxyMode::Custom);
+        assert_eq!(custom.url, "socks5://127.0.0.1:10808");
+
+        let fallback = proxy_cfg_for_playback(None, &warp_cfg);
+        assert_eq!(fallback.mode, ProxyMode::Warp);
+    }
 }

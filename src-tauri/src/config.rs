@@ -130,6 +130,20 @@ pub fn apply_proxy_to_builder(
 }
 
 pub fn build_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result<Client> {
+    build_client_with_timeouts(proxy_cfg, user_agent, "std", 10, 20)
+}
+
+pub fn build_fast_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result<Client> {
+    build_client_with_timeouts(proxy_cfg, user_agent, "fast", 3200, 5200)
+}
+
+fn build_client_with_timeouts(
+    proxy_cfg: &ProxyConfig,
+    user_agent: &str,
+    tier: &str,
+    connect_ms: u64,
+    total_ms: u64,
+) -> anyhow::Result<Client> {
     let mode_tag = match proxy_cfg.mode {
         ProxyMode::Warp => "warp",
         ProxyMode::Direct => "direct",
@@ -137,7 +151,7 @@ pub fn build_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result
         ProxyMode::System => "system",
     };
     let resolved = effective_proxy_url(proxy_cfg).unwrap_or_default();
-    let key = format!("{mode_tag}|{resolved}|{user_agent}");
+    let key = format!("{tier}|{mode_tag}|{resolved}|{user_agent}");
     let cache = CLIENT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock() {
         if let Some(existing) = guard.get(&key) {
@@ -145,15 +159,26 @@ pub fn build_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::Result
         }
     }
 
+    let (conn_dur, total_dur) = if tier == "std" {
+        (Duration::from_secs(connect_ms), Duration::from_secs(total_ms))
+    } else {
+        (
+            Duration::from_millis(connect_ms),
+            Duration::from_millis(total_ms),
+        )
+    };
     let builder = Client::builder()
         .user_agent(user_agent)
-        .timeout(Duration::from_secs(20))
+        .connect_timeout(conn_dur)
+        .timeout(total_dur)
+        .pool_max_idle_per_host(8)
+        .pool_idle_timeout(Duration::from_secs(300))
         .cookie_store(true);
     let builder = apply_proxy_to_builder(builder, proxy_cfg)?;
 
     let client = builder.build()?;
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() > 16 {
+        if guard.len() > 24 {
             guard.clear();
         }
         guard.insert(key, client.clone());

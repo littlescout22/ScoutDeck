@@ -12,6 +12,7 @@
     <div id="ambient-cover" class="ambient-cover"></div>
     <div class="ambient-orbs"></div>
   </div>
+  <canvas id="snow-canvas" class="snow-canvas" aria-hidden="true"></canvas>
 
   <!-- Top Custom Frameless Window Bar -->
   <header class="top-dock" data-tauri-drag-region>
@@ -84,6 +85,8 @@
         <span>YT</span>
       </button>
       <div class="win-controls">
+        <button id="btn-mini-pin" class="win-btn mini-only-btn" title="Поверх всех окон" aria-label="Закрепить поверх всех окон" aria-pressed="false">📌</button>
+        <button id="btn-mini-compact" class="win-btn mini-only-btn" title="Компактная полоска" aria-label="Переключить компактную полоску" aria-pressed="false">▬</button>
         <button id="btn-mini-mode" class="win-btn" title="Мини-плеер (только дека)" aria-label="Мини-плеер">⊡</button>
         <button id="win-min" class="win-btn" title="Свернуть" aria-label="Свернуть окно">─</button>
         <button id="win-max" class="win-btn" title="Развернуть" aria-label="Развернуть окно">□</button>
@@ -107,6 +110,7 @@
         <div class="search-capsule">
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true"><path fill="currentColor" d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/></svg>
           <input id="global-search" type="text" aria-label="Поиск по VK и YouTube Music" placeholder="Поиск по VK и YouTube Music: трек, артист..." />
+          <button id="btn-clear-global-search" type="button" class="search-clear-btn hidden" title="Очистить поиск" aria-label="Очистить поиск">✕</button>
         </div>
         <div class="filter-segment" id="search-source-pills">
           <button class="seg-btn active" data-source="all">Все</button>
@@ -176,12 +180,12 @@
           <div class="deck-lyrics-top">
             <span id="lyrics-source-badge" class="source-badge hidden"></span>
             <div style="display:flex; gap:5px; align-items:center;">
-              <div id="lyrics-sync-controls" class="seg-group hidden" style="padding:1px 3px; gap:2px; align-items:center;" title="Подстройка тайминга текста (если спешит/отстаёт)">
-                <button id="btn-lyrics-slower" type="button" class="seg-btn" style="padding:2px 6px; font-size:11px;" title="Задержать текст (-0.5с)" aria-label="Задержать текст на 0.5 секунды">−</button>
-                <span id="lyrics-offset-label" style="font-size:10.5px; color:var(--text-dim); padding:0 3px; cursor:pointer;" title="Сбросить сдвиг">0.0s</span>
-                <button id="btn-lyrics-faster" type="button" class="seg-btn" style="padding:2px 6px; font-size:11px;" title="Ускорить текст (+0.5с)" aria-label="Ускорить текст на 0.5 секунды">+</button>
+              <div id="lyrics-sync-controls" class="lyrics-sync-controls hidden" title="Подстройка тайминга текста (клик по числу — сброс)">
+                <button id="btn-lyrics-slower" type="button" class="lyrics-sync-btn" title="Позже (−0.2с)" aria-label="Сдвинуть текст позже на 0.2 секунды">−</button>
+                <span id="lyrics-offset-label" class="lyrics-offset-label" title="Сбросить сдвиг">0.0s</span>
+                <button id="btn-lyrics-faster" type="button" class="lyrics-sync-btn" title="Раньше (+0.2с)" aria-label="Сдвинуть текст раньше на 0.2 секунды">+</button>
               </div>
-              <button id="btn-lyrics-autoscroll" class="tool-pill active" style="padding:3px 9px; font-size:11px;" title="Автопрокрутка">Авто</button>
+              <button id="btn-lyrics-autoscroll" type="button" class="tool-pill active" style="padding:3px 9px; font-size:11px;" title="Автопрокрутка текста за песней">Авто</button>
               <button id="btn-close-lyrics" class="glass-icon-btn" style="width:24px;height:24px;font-size:12px;" title="Вернуть винил" aria-label="Закрыть текст и вернуть винил">✕</button>
             </div>
           </div>
@@ -192,6 +196,7 @@
       <div class="deck-meta">
         <div class="deck-meta-badges">
           <span id="deck-source" class="source-badge hidden"></span>
+          <span id="deck-bitrate" class="deck-bitrate-badge hidden" title="Битрейт и кодек аудиопотока"></span>
           <button id="deck-sleep-pill" type="button" class="tool-pill deck-sleep-pill hidden" title="Таймер сна активен (нажмите, чтобы отменить)" aria-label="Отменить таймер сна"></button>
         </div>
         <h2 id="deck-title">Дека в режиме ожидания</h2>
@@ -268,6 +273,10 @@
         <label class="deck-opt-row">
           <span>Вращение винила</span>
           <input id="opt-spin-vinyl" type="checkbox" checked />
+        </label>
+        <label class="deck-opt-row">
+          <span>Новогодний снег ❄</span>
+          <input id="opt-snow" type="checkbox" checked />
         </label>
         <label class="deck-opt-row">
           <span>Нормализация громкости</span>

@@ -48,6 +48,8 @@ pub enum MpvCmd {
         user_agent: Option<String>,
     },
     SetPause(bool),
+    FadePause(bool),
+    FadeOutForSwitch,
     Seek(f64),
     SetVolume(f64),
     SetAf {
@@ -72,7 +74,12 @@ pub enum PlayerEvent {
     Duration(f64),
     Paused(bool),
     Buffering(bool),
+    AudioStarted,
     TrackEnded,
+    #[allow(dead_code)]
+    AudioBitrate(Option<u32>),
+    #[allow(dead_code)]
+    AudioCodec(Option<String>),
     #[allow(dead_code)]
     Error(String),
 }
@@ -171,6 +178,8 @@ impl MpvEngine {
                 json!({"command": ["observe_property", 3, "pause"]}),
                 json!({"command": ["observe_property", 4, "core-idle"]}),
                 json!({"command": ["observe_property", 5, "paused-for-cache"]}),
+                json!({"command": ["observe_property", 6, "audio-bitrate"]}),
+                json!({"command": ["observe_property", 7, "audio-codec-name"]}),
             ];
             for cmd in init_cmds {
                 let mut line = cmd.to_string();
@@ -179,11 +188,15 @@ impl MpvEngine {
             }
 
             let mut last_pos_sent = -1.0_f64;
+            let mut target_volume = 85.0_f64;
+            let mut is_paused_now = true;
+            let mut audio_started_sent = false;
             loop {
                 tokio::select! {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
                             MpvCmd::Load { url, proxy, user_agent } => {
+                                audio_started_sent = false;
                                 let p_val = proxy.unwrap_or_default();
                                 eprintln!("[mpv] load host={} proxy={:?}", url.split('/').nth(2).unwrap_or("local"), p_val);
                                 let c = json!({"command": ["set_property", "http-proxy", p_val]}).to_string() + "\n";
@@ -198,21 +211,75 @@ impl MpvEngine {
                                 };
                                 let c_hdr = json!({"command": ["set_property", "http-header-fields", headers]}).to_string() + "\n";
                                 let _ = writer.write_all(c_hdr.as_bytes()).await;
+                                // Start at gentle fade-in floor
+                                let c_v0 = json!({"command": ["set_property", "volume", 0.0]}).to_string() + "\n";
+                                let _ = writer.write_all(c_v0.as_bytes()).await;
+                                let _ = event_tx.send(PlayerEvent::AudioBitrate(None));
+                                let _ = event_tx.send(PlayerEvent::AudioCodec(None));
                                 let load = json!({"command": ["loadfile", url, "replace"]}).to_string() + "\n";
                                 let _ = writer.write_all(load.as_bytes()).await;
                                 let unpause = json!({"command": ["set_property", "pause", false]}).to_string() + "\n";
                                 let _ = writer.write_all(unpause.as_bytes()).await;
+                                is_paused_now = false;
+                                // Smooth fade-in to target volume (~160ms)
+                                for step in 1..=5 {
+                                    let v = target_volume * (step as f64 / 5.0);
+                                    let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
+                                    let _ = writer.write_all(cv.as_bytes()).await;
+                                    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+                                }
                             }
                             MpvCmd::SetPause(p) => {
+                                is_paused_now = p;
+                                let cv = json!({"command": ["set_property", "volume", target_volume]}).to_string() + "\n";
+                                let _ = writer.write_all(cv.as_bytes()).await;
                                 let c = json!({"command": ["set_property", "pause", p]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
+                            }
+                            MpvCmd::FadePause(p) => {
+                                if p {
+                                    for step in (0..5).rev() {
+                                        let v = target_volume * (step as f64 / 5.0);
+                                        let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
+                                        let _ = writer.write_all(cv.as_bytes()).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(28)).await;
+                                    }
+                                    let c = json!({"command": ["set_property", "pause", true]}).to_string() + "\n";
+                                    let _ = writer.write_all(c.as_bytes()).await;
+                                    let cv = json!({"command": ["set_property", "volume", target_volume]}).to_string() + "\n";
+                                    let _ = writer.write_all(cv.as_bytes()).await;
+                                    is_paused_now = true;
+                                } else {
+                                    let cv0 = json!({"command": ["set_property", "volume", 0.0]}).to_string() + "\n";
+                                    let _ = writer.write_all(cv0.as_bytes()).await;
+                                    let c = json!({"command": ["set_property", "pause", false]}).to_string() + "\n";
+                                    let _ = writer.write_all(c.as_bytes()).await;
+                                    is_paused_now = false;
+                                    for step in 1..=5 {
+                                        let v = target_volume * (step as f64 / 5.0);
+                                        let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
+                                        let _ = writer.write_all(cv.as_bytes()).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(28)).await;
+                                    }
+                                }
+                            }
+                            MpvCmd::FadeOutForSwitch => {
+                                if !is_paused_now {
+                                    for step in (0..4).rev() {
+                                        let v = target_volume * (step as f64 / 4.0);
+                                        let cv = json!({"command": ["set_property", "volume", v]}).to_string() + "\n";
+                                        let _ = writer.write_all(cv.as_bytes()).await;
+                                        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+                                    }
+                                }
                             }
                             MpvCmd::Seek(pos) => {
                                 let c = json!({"command": ["seek", pos, "absolute"]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
                             MpvCmd::SetVolume(vol) => {
-                                let c = json!({"command": ["set_property", "volume", vol]}).to_string() + "\n";
+                                target_volume = vol.clamp(0.0, 100.0);
+                                let c = json!({"command": ["set_property", "volume", target_volume]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
                             MpvCmd::SetAf { bands, normalize } => {
@@ -222,6 +289,8 @@ impl MpvEngine {
                             }
                             MpvCmd::SetMetadata { .. } => {}
                             MpvCmd::Stop => {
+                                audio_started_sent = false;
+                                is_paused_now = true;
                                 let c = json!({"command": ["stop"]}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
@@ -236,11 +305,21 @@ impl MpvEngine {
                         if let Ok(val) = serde_json::from_str::<Value>(&line) {
                             if let Some(ev) = val.get("event").and_then(|v| v.as_str()) {
                                 match ev {
+                                    "playback-restart" => {
+                                        if !audio_started_sent {
+                                            audio_started_sent = true;
+                                            let _ = event_tx.send(PlayerEvent::AudioStarted);
+                                        }
+                                    }
                                     "property-change" => {
                                         let name = val.get("name").and_then(|v| v.as_str()).unwrap_or("");
                                         match name {
                                             "time-pos" => {
                                                 if let Some(t) = val.get("data").and_then(|v| v.as_f64()) {
+                                                    if !audio_started_sent && t > 0.02 {
+                                                        audio_started_sent = true;
+                                                        let _ = event_tx.send(PlayerEvent::AudioStarted);
+                                                    }
                                                     if (t - last_pos_sent).abs() >= 0.45 {
                                                         last_pos_sent = t;
                                                         let _ = event_tx.send(PlayerEvent::Position(t));
@@ -254,6 +333,7 @@ impl MpvEngine {
                                             }
                                             "pause" => {
                                                 if let Some(p) = val.get("data").and_then(|v| v.as_bool()) {
+                                                    is_paused_now = p;
                                                     let _ = event_tx.send(PlayerEvent::Paused(p));
                                                 }
                                             }
@@ -261,6 +341,22 @@ impl MpvEngine {
                                                 if let Some(b) = val.get("data").and_then(|v| v.as_bool()) {
                                                     let _ = event_tx.send(PlayerEvent::Buffering(b));
                                                 }
+                                            }
+                                            "audio-bitrate" => {
+                                                let kbps = val
+                                                    .get("data")
+                                                    .and_then(|v| v.as_f64())
+                                                    .map(|bps| (bps / 1000.0).round() as u32)
+                                                    .filter(|&k| k > 0);
+                                                let _ = event_tx.send(PlayerEvent::AudioBitrate(kbps));
+                                            }
+                                            "audio-codec-name" => {
+                                                let codec = val
+                                                    .get("data")
+                                                    .and_then(|v| v.as_str())
+                                                    .map(|s| s.trim().to_uppercase())
+                                                    .filter(|s| !s.is_empty());
+                                                let _ = event_tx.send(PlayerEvent::AudioCodec(codec));
                                             }
                                             _ => {}
                                         }
@@ -385,9 +481,10 @@ impl MpvEngine {
                                     json!({ "url": url, "proxy": proxy, "userAgent": user_agent }),
                                 );
                             }
-                            MpvCmd::SetPause(p) => {
+                            MpvCmd::SetPause(p) | MpvCmd::FadePause(p) => {
                                 let _ = handle.run_mobile_plugin::<Value>("setPause", json!({ "paused": p }));
                             }
+                            MpvCmd::FadeOutForSwitch => {}
                             MpvCmd::Seek(pos) => {
                                 let _ = handle.run_mobile_plugin::<Value>("seek", json!({ "position": pos }));
                             }
