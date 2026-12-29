@@ -348,6 +348,31 @@ mod tests {
 
         let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = upstream.local_addr().unwrap();
+        let total = 2 * 1024 * 1024 + 123;
+        let server = tokio::spawn(async move {
+            let mut received = 0;
+            while received < total {
+                let (mut socket, _) = upstream.accept().await.unwrap();
+                let mut request = [0; 4096];
+                let n = socket.read(&mut request).await.unwrap();
+                let (start, end) = parse_range_header(&String::from_utf8_lossy(&request[..n])).unwrap();
+                let end = end.unwrap().min(total - 1);
+                let size = (end - start + 1) as usize;
+                socket.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {start}-{end}/{total}\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
+                socket.write_all(&vec![90; size]).await.unwrap();
+                received += size as u64;
+            }
+        });
+        let file = std::env::temp_dir().join(format!("scout-full-download-{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        crate::audio_cache::download_via_reqwest(&format!("http://{addr}/data"), "UnitTest", &proxy, &file, true).await.unwrap();
+        let downloaded = std::fs::read(&file).unwrap();
+        assert_eq!(downloaded.len() as u64, total);
+        assert!(downloaded.iter().all(|&b| b == 90));
+        std::fs::remove_file(file).unwrap();
+        server.await.unwrap();
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
         let count = std::sync::Arc::new(AtomicUsize::new(0));
         let counted = count.clone();
         let (started, ready) = tokio::sync::oneshot::channel();

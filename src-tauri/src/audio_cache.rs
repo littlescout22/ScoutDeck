@@ -4,6 +4,7 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use std::fs;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -71,11 +72,48 @@ fn meta_path_for_key(dir: &Path, key: &str) -> PathBuf {
     dir.join(format!("{key}.json"))
 }
 
-fn save_track_metadata(dir: &Path, key: &str, track: &Track) {
+fn save_track_metadata(dir: &Path, key: &str, track: &Track) -> anyhow::Result<()> {
     let mut clean = track.clone();
     clean.stream_url = None;
-    if let Ok(json) = serde_json::to_string(&clean) {
-        let _ = fs::write(meta_path_for_key(dir, key), json);
+    fs::write(meta_path_for_key(dir, key), serde_json::to_string(&clean)?)?;
+    Ok(())
+}
+
+fn opus_duration(path: &Path) -> anyhow::Result<Option<f64>> {
+    let mut file = fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len < 64 { return Ok(None); }
+    let mut header = [0; 64];
+    file.read_exact(&mut header)?;
+    if &header[..4] != b"OggS" { return Ok(None); }
+    let Some(head) = header.windows(8).position(|v| v == b"OpusHead") else { return Ok(None); };
+    anyhow::ensure!(head + 12 <= header.len(), "Повреждён заголовок Opus");
+    let skip = u16::from_le_bytes(header[head + 10..head + 12].try_into()?) as u64;
+    let tail_len = len.min(65536) as usize;
+    file.seek(SeekFrom::End(-(tail_len as i64)))?;
+    let mut tail = vec![0; tail_len];
+    file.read_exact(&mut tail)?;
+    for i in (0..tail.len().saturating_sub(26)).rev() {
+        if &tail[i..i+4] != b"OggS" || tail[i+4] != 0 || tail[i+5] & 4 == 0 { continue; }
+        if tail[i+14..i+18] != header[14..18] { continue; }
+        let count = tail[i+26] as usize;
+        let body = i + 27 + count;
+        if body > tail.len() { continue; }
+        let bytes: usize = tail[i+27..body].iter().map(|&v| v as usize).sum();
+        if body + bytes != tail.len() { continue; }
+        let samples = u64::from_le_bytes(tail[i+6..i+14].try_into()?);
+        anyhow::ensure!(samples != u64::MAX && samples >= skip, "Повреждена длительность Opus");
+        return Ok(Some((samples - skip) as f64 / 48000.0));
+    }
+    anyhow::bail!("Opus-файл не завершён")
+}
+
+fn cache_file_complete(track: &Track, path: &Path) -> bool {
+    if !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() >= MIN_VALID_BYTES) { return false; }
+    match opus_duration(path) {
+        Ok(Some(duration)) => !crate::player::eof_is_premature(duration, duration, track.duration as f64),
+        Ok(None) => cfg!(target_os = "android"),
+        Err(_) => false,
     }
 }
 
@@ -83,7 +121,7 @@ fn save_track_metadata(dir: &Path, key: &str, track: &Track) {
 pub fn get_cached_track_path(track: &Track) -> Option<PathBuf> {
     let path = opus_path_for_track(track);
     let meta = fs::metadata(&path).ok()?;
-    if !meta.is_file() || meta.len() < MIN_VALID_BYTES {
+    if !meta.is_file() || !cache_file_complete(track, &path) {
         return None;
     }
     if let Ok(file) = fs::OpenOptions::new().write(true).open(&path) {
@@ -92,16 +130,13 @@ pub fn get_cached_track_path(track: &Track) -> Option<PathBuf> {
     let dir = tracks_cache_dir();
     let key = track_cache_key(track);
     if !meta_path_for_key(&dir, &key).exists() {
-        save_track_metadata(&dir, &key, track);
+        let _ = save_track_metadata(&dir, &key, track);
     }
     Some(path)
 }
 
 pub fn is_track_cached(track: &Track) -> bool {
-    let path = opus_path_for_track(track);
-    fs::metadata(&path)
-        .map(|m| m.is_file() && m.len() >= MIN_VALID_BYTES)
-        .unwrap_or(false)
+    cache_file_complete(track, &opus_path_for_track(track))
 }
 
 pub fn remove_cached_track(track: &Track) -> anyhow::Result<bool> {
@@ -127,16 +162,32 @@ fn build_download_client(proxy_cfg: &ProxyConfig, user_agent: &str) -> anyhow::R
     Ok(builder.build()?)
 }
 
-async fn download_via_reqwest(
+pub(crate) async fn download_via_reqwest(
     stream_url: &str,
     user_agent: &str,
     proxy: &ProxyConfig,
     dest: &Path,
+    ranged: bool,
 ) -> anyhow::Result<()> {
-    let client = build_download_client(proxy, user_agent)?;
-    let mut resp = client.get(stream_url).send().await?;
+    let local = reqwest::Url::parse(stream_url).ok().is_some_and(|url|
+        url.host_str() == Some("127.0.0.1") && url.path().starts_with("/yt/"));
+    let (url, route) = if ranged && !local {
+        (crate::yt_proxy::register_stream(stream_url.to_string(), user_agent.to_string(), proxy.clone()).await?,
+         ProxyConfig { mode: crate::models::ProxyMode::Direct, url: String::new() })
+    } else if local { (stream_url.to_string(), ProxyConfig { mode: crate::models::ProxyMode::Direct, url: String::new() }) }
+    else { (stream_url.to_string(), proxy.clone()) };
+    let client = build_download_client(&route, user_agent)?;
+    let mut resp = client.get(url).send().await?;
     if !resp.status().is_success() {
         anyhow::bail!("HTTP {} при загрузке аудио для кэша", resp.status());
+    }
+    let content_type = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    anyhow::ensure!(!content_type.contains("mpegurl"), "Поток HLS требует загрузки через yt-dlp");
+    if resp.status().as_u16() == 206 {
+        let range = resp.headers().get("content-range").and_then(|v| v.to_str().ok()).unwrap_or("");
+        let (part, total) = range.strip_prefix("bytes ").and_then(|s| s.split_once('/')).ok_or_else(|| anyhow::anyhow!("Некорректный диапазон кэшируемого файла"))?;
+        let (start, end) = part.split_once('-').ok_or_else(|| anyhow::anyhow!("Некорректный диапазон"))?;
+        anyhow::ensure!(start == "0" && end.parse::<u64>()?.checked_add(1) == Some(total.parse::<u64>()?), "Сервер вернул только часть аудиофайла");
     }
     let mut file = tokio::fs::File::create(dest).await?;
     let mut total: u64 = 0;
@@ -177,9 +228,7 @@ async fn download_yt_via_ytdlp(
         cmd.arg("--js-runtimes").arg("node:/usr/bin/node");
     }
     if let Some(p) = mpv_proxy_arg(proxy) {
-        if !p.is_empty() {
-            cmd.arg("--proxy").arg(p);
-        }
+        cmd.arg("--proxy").arg(p);
     }
     cmd.arg(&yt_url);
     #[cfg(windows)]
@@ -208,16 +257,19 @@ pub async fn cache_track_opus(
     proxy: &ProxyConfig,
     max_mb: u64,
 ) -> anyhow::Result<PathBuf> {
-    let dir = tracks_cache_dir();
+    cache_track_opus_in_dir(track, stream_url, user_agent, proxy, max_mb, tracks_cache_dir()).await
+}
+
+async fn cache_track_opus_in_dir(
+    track: &Track, stream_url: &str, user_agent: &str, proxy: &ProxyConfig, max_mb: u64, dir: PathBuf,
+) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(&dir)?;
 
     let key = track_cache_key(track);
     let final_path = dir.join(format!("{key}.opus"));
-    if let Ok(meta) = fs::metadata(&final_path) {
-        if meta.len() >= MIN_VALID_BYTES {
-            save_track_metadata(&dir, &key, track);
-            return Ok(final_path);
-        }
+    if cache_file_complete(track, &final_path) {
+        save_track_metadata(&dir, &key, track)?;
+        return Ok(final_path);
     }
 
     let src_tmp = dir.join(format!("{key}.src.tmp"));
@@ -225,12 +277,15 @@ pub async fn cache_track_opus(
     let _ = tokio::fs::remove_file(&src_tmp).await;
     let _ = tokio::fs::remove_file(&opus_tmp).await;
 
-    let dl_res = download_via_reqwest(stream_url, user_agent, proxy, &src_tmp).await;
+    let dl_res = download_via_reqwest(stream_url, user_agent, proxy, &src_tmp, track.source == Source::Yt).await;
     if let Err(e) = dl_res {
         let _ = tokio::fs::remove_file(&src_tmp).await;
         if track.source == Source::Yt {
             eprintln!("[audio_cache] reqwest не смог скачать YT ({e}), пробую yt-dlp...");
-            download_yt_via_ytdlp(&track.id, proxy, &src_tmp).await?;
+            if let Err(fallback) = download_yt_via_ytdlp(&track.id, proxy, &src_tmp).await {
+                let _ = tokio::fs::remove_file(&src_tmp).await;
+                anyhow::bail!("{e}; {fallback}");
+            }
         } else {
             return Err(e);
         }
@@ -269,8 +324,18 @@ pub async fn cache_track_opus(
                 let _ = tokio::fs::remove_file(&opus_tmp).await;
                 anyhow::bail!("ffmpeg создал пустой opus-файл");
             }
+            if !cache_file_complete(track, &opus_tmp) {
+                let _ = tokio::fs::remove_file(&opus_tmp).await;
+                anyhow::bail!("Скачан неполный аудиофайл. Повторите загрузку");
+            }
+            if max_mb > 0 && meta.len() > max_mb.saturating_mul(1024 * 1024) {
+                let _ = tokio::fs::remove_file(&opus_tmp).await;
+                anyhow::bail!("Файл больше лимита кэша. Увеличьте лимит в настройках");
+            }
+            #[cfg(windows)]
+            if final_path.exists() { tokio::fs::remove_file(&final_path).await?; }
             tokio::fs::rename(&opus_tmp, &final_path).await?;
-            save_track_metadata(&dir, &key, track);
+            save_track_metadata(&dir, &key, track)?;
             let _ = enforce_cache_limit(&dir, max_mb);
             Ok(final_path)
         }
@@ -285,7 +350,7 @@ pub async fn cache_track_opus(
             // On Android (no ffmpeg binary), keep the downloaded stream directly — ExoPlayer sniffs container format.
             if cfg!(target_os = "android") && tokio::fs::metadata(&src_tmp).await.map(|m| m.len() >= MIN_VALID_BYTES).unwrap_or(false) {
                 tokio::fs::rename(&src_tmp, &final_path).await?;
-                save_track_metadata(&dir, &key, track);
+                save_track_metadata(&dir, &key, track)?;
                 let _ = enforce_cache_limit(&dir, max_mb);
                 return Ok(final_path);
             }
@@ -353,7 +418,7 @@ pub fn get_offline_tracks() -> Vec<Track> {
         let json_path = path.with_extension("json");
         if let Ok(raw) = fs::read_to_string(&json_path) {
             if let Ok(track) = serde_json::from_str::<Track>(&raw) {
-                items.push((mtime, track));
+                if cache_file_complete(&track, &path) { items.push((mtime, track)); }
             }
         }
     }
@@ -461,4 +526,65 @@ pub fn clear_cache() -> anyhow::Result<usize> {
         }
     }
     Ok(removed)
+}
+
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+    struct TestDir(PathBuf);
+    impl TestDir { fn new() -> Self { let dir = std::env::temp_dir().join(format!("scout-cache-test-{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos())); fs::create_dir_all(&dir).unwrap(); Self(dir) } }
+    impl Drop for TestDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
+    fn track(id: &str, duration: u32) -> Track {
+        serde_json::from_value(serde_json::json!({"id":id,"source":"vk","title":"Silent test","artist":"Test","duration":duration,"liked":false})).unwrap()
+    }
+    fn page(flags: u8, granule: u64, payload: &[u8]) -> Vec<u8> {
+        let mut header = vec![0;27]; header[..4].copy_from_slice(b"OggS"); header[5]=flags;
+        header[6..14].copy_from_slice(&granule.to_le_bytes());
+        let mut segments = vec![255;payload.len()/255]; segments.push((payload.len()%255) as u8);
+        header[26] = segments.len() as u8; header.extend(segments); header.extend(payload); header
+    }
+    #[test]
+    fn completed_container_still_must_have_full_track_duration() {
+        let dir = TestDir::new(); let path=dir.0.join("test.opus");
+        let mut head=b"OpusHead".to_vec(); head.extend([1,1]); head.extend(312u16.to_le_bytes()); head.extend([0;7]);
+        let mut data=page(2,0,&head); let final_page=page(4,48000*20+312,&vec![0;5000]); data.extend(&final_page);
+        fs::write(&path,&data).unwrap();
+        assert_eq!(opus_duration(&path).unwrap(),Some(20.0));
+        assert!(cache_file_complete(&track("ok",20),&path));
+        assert!(!cache_file_complete(&track("truncated",100),&path));
+        fs::write(&path,&data[..data.len()-10]).unwrap();
+        assert!(!cache_file_complete(&track("incomplete",20),&path));
+    }
+    fn wav(seconds: usize) -> Vec<u8> {
+        let size=(seconds*48000*2) as u32;
+        let mut data=b"RIFF".to_vec();data.extend((36+size).to_le_bytes());data.extend(b"WAVEfmt ");
+        data.extend(16u32.to_le_bytes());data.extend(1u16.to_le_bytes());data.extend(1u16.to_le_bytes());
+        data.extend(48000u32.to_le_bytes());data.extend(96000u32.to_le_bytes());data.extend(2u16.to_le_bytes());data.extend(16u16.to_le_bytes());
+        data.extend(b"data");data.extend(size.to_le_bytes());data.resize(44+size as usize,0);data
+    }
+    #[tokio::test]
+    async fn full_download_is_committed_and_truncated_download_is_rejected() {
+        use tokio::io::AsyncReadExt;
+        let dir=TestDir::new();
+        let listener=tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();let addr=listener.local_addr().unwrap();
+        let server=tokio::spawn(async move {
+            for seconds in [35,20] {
+                let (mut socket,_)=listener.accept().await.unwrap();let mut request=[0;4096];let _=socket.read(&mut request).await;
+                let body=wav(seconds);
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
+                socket.write_all(&body).await.unwrap();
+            }
+        });
+        let proxy=ProxyConfig { mode:crate::models::ProxyMode::Direct,url:String::new() };
+        let good=track("full",35);
+        let path=cache_track_opus_in_dir(&good,&format!("http://{addr}/full"),"Test",&proxy,0,dir.0.clone()).await.unwrap();
+        assert!(cache_file_complete(&good,&path));
+        assert!(path.with_extension("json").is_file());
+        let bad=track("truncated",100);
+        assert!(cache_track_opus_in_dir(&bad,&format!("http://{addr}/short"),"Test",&proxy,0,dir.0.clone()).await.is_err());
+        assert!(!dir.0.join(format!("{}.opus",track_cache_key(&bad))).exists());
+        assert!(!dir.0.join(format!("{}.opus.tmp",track_cache_key(&bad))).exists());
+        server.await.unwrap();
+    }
 }

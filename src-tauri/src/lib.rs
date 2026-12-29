@@ -554,8 +554,6 @@ async fn play_track_at_index_if_generation(state: &AppState, index: usize, expec
         let dl_queue = state.download_queue.clone();
         let proxy_cfg = match track_for_cache.source {
             Source::Vk => cfg.proxies.vk.clone(),
-            Source::Yt if url_for_cache.starts_with("http://127.0.0.1:") =>
-                proxy_cfg_for_playback(Some(""), &cfg.proxies.yt),
             Source::Yt => cfg.proxies.yt.clone(),
         };
         let max_mb = cfg.cache_max_mb;
@@ -1247,11 +1245,13 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
     }
 
     let key = audio_cache::track_cache_key(track);
-    {
-        let mut guard = state.caching_in_progress.lock().await;
-        if !guard.insert(key.clone()) {
-            return Ok(false);
-        }
+    let wait_started = std::time::Instant::now();
+    loop {
+        let acquired = state.caching_in_progress.lock().await.insert(key.clone());
+        if acquired { break; }
+        if audio_cache::is_track_cached(track) { return Ok(true); }
+        if wait_started.elapsed().as_secs() >= 600 { return Err("Трек ещё загружается. Повторите позже".into()); }
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
     }
 
     let cfg = state.config.read().await.clone();
@@ -1279,6 +1279,12 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
                         }
                     })
                 };
+                let cached = if let Some(hit) = cached {
+                    let route = proxy_cfg_for_playback(hit.2.as_deref(), &cfg.proxies.yt);
+                    let (status, _) = ytmusic::probe_stream_playable(&hit.0, &hit.1, &route).await;
+                    if (200..300).contains(&status) { Some(hit) }
+                    else { state.stream_cache.write().await.remove(&track.id); None }
+                } else { None };
                 let (u, ua, route) = if let Some(hit) = cached {
                     hit
                 } else {
@@ -1310,6 +1316,7 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
     .await;
 
     state.caching_in_progress.lock().await.remove(&key);
+    if res.is_err() && track.source == Source::Yt { state.stream_cache.write().await.remove(&track.id); }
     res?;
     let _ = state.app_handle.emit(
         "track-cached",
