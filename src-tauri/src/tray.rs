@@ -21,14 +21,14 @@ pub struct TrayState {
 }
 
 #[cfg(target_os = "linux")]
-struct UniMusicTray {
+struct ScoutDeckTray {
     online: Arc<AtomicBool>,
     state: Arc<Mutex<TrayState>>,
     cmd_tx: mpsc::UnboundedSender<MprisCommand>,
 }
 
 #[cfg(target_os = "linux")]
-impl Tray for UniMusicTray {
+impl Tray for ScoutDeckTray {
     fn watcher_online(&self) {
         self.online.store(true, Ordering::Release);
     }
@@ -241,7 +241,7 @@ impl Tray for UniMusicTray {
 pub struct TrayHandle {
     online: Arc<AtomicBool>,
     state: Arc<Mutex<TrayState>>,
-    handle: ksni::Handle<UniMusicTray>,
+    handle: ksni::Handle<ScoutDeckTray>,
 }
 
 #[cfg(target_os = "linux")]
@@ -249,7 +249,7 @@ impl TrayHandle {
     pub fn spawn(cmd_tx: mpsc::UnboundedSender<MprisCommand>) -> Self {
         let state = Arc::new(Mutex::new(TrayState::default()));
         let online = Arc::new(AtomicBool::new(false));
-        let service = TrayService::new(UniMusicTray {
+        let service = TrayService::new(ScoutDeckTray {
             online: online.clone(),
             state: state.clone(),
             cmd_tx,

@@ -954,19 +954,19 @@ async fn setup_kde_hotkeys(enable: bool, state: State<'_, Arc<AppState>>) -> Res
     let shortcuts = [
         (
             "unimusic-playpause.desktop",
-            "UniMusic: Play/Pause",
+            "ScoutDeck: Play/Pause",
             "qdbus6 org.mpris.MediaPlayer2.unimusic /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.PlayPause",
             "Ctrl+Alt+Space",
         ),
         (
             "unimusic-next.desktop",
-            "UniMusic: Next Track",
+            "ScoutDeck: Next Track",
             "qdbus6 org.mpris.MediaPlayer2.unimusic /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.Next",
             "Ctrl+Alt+Right",
         ),
         (
             "unimusic-prev.desktop",
-            "UniMusic: Previous Track",
+            "ScoutDeck: Previous Track",
             "qdbus6 org.mpris.MediaPlayer2.unimusic /org/mpris/MediaPlayer2 org.mpris.MediaPlayer2.Player.Previous",
             "Ctrl+Alt+Left",
         ),
