@@ -8,7 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::RwLock;
 
-const CHUNK_BYTES: u64 = 512 * 1024;
+pub(crate) const CHUNK_BYTES: u64 = 512 * 1024;
 const ENTRY_TTL_SECS: u64 = 1800;
 
 #[derive(Clone)]
@@ -201,7 +201,12 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
         None => start_pos.saturating_add(CHUNK_BYTES - 1),
     };
 
-    let first_resp = match fetch_chunk_with_retry(&client, &target, start_pos, first_end).await {
+    let mut disconnect = [0u8; 1];
+    let first_result = tokio::select! {
+        result = fetch_chunk_with_retry(&client, &target, start_pos, first_end) => result,
+        _ = sock.read(&mut disconnect) => return Ok(()),
+    };
+    let first_resp = match first_result {
         Ok(r) => r,
         Err(e) => {
             eprintln!("[yt_proxy] first chunk failed start={start_pos}: {e}");
@@ -267,7 +272,12 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
     let mut resp = first_resp;
     loop {
         let before = cur_pos;
-        while let Some(chunk) = resp.chunk().await? {
+        loop {
+            let chunk = tokio::select! {
+                result = resp.chunk() => result?,
+                _ = sock.read(&mut disconnect) => return Ok(()),
+            };
+            let Some(chunk) = chunk else { break; };
             if chunk.is_empty() {
                 continue;
             }
@@ -294,7 +304,11 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
         if next_end < cur_pos {
             break;
         }
-        match fetch_chunk_with_retry(&client, &target, cur_pos, next_end).await {
+        let next_result = tokio::select! {
+            result = fetch_chunk_with_retry(&client, &target, cur_pos, next_end) => result,
+            _ = sock.read(&mut disconnect) => return Ok(()),
+        };
+        match next_result {
             Ok(r) if r.status().as_u16() == 416 => break,
             Ok(r) => resp = r,
             Err(e) => {
@@ -309,6 +323,54 @@ async fn handle_client(mut sock: TcpStream) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn far_seek_preserves_bytes_and_abandoned_seek_stops_retrying() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let proxy = ProxyConfig { mode: crate::models::ProxyMode::Direct, url: String::new() };
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = upstream.accept().await.unwrap();
+            let mut request = [0; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).to_ascii_lowercase().contains("range: bytes=2000000-2000255"));
+            socket.write_all(b"HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 2000000-2000255/3000000\r\nContent-Length: 256\r\nConnection: close\r\n\r\n").await.unwrap();
+            socket.write_all(&[90; 256]).await.unwrap();
+        });
+        let url = register_stream(format!("http://{addr}/data"), "UnitTest".into(), proxy.clone()).await.unwrap();
+        let response = reqwest::Client::builder().no_proxy().build().unwrap().get(url)
+            .header("Range", "bytes=2000000-2000255").send().await.unwrap();
+        assert_eq!(response.status().as_u16(), 206);
+        assert_eq!(response.headers()["content-range"], "bytes 2000000-2000255/3000000");
+        assert_eq!(response.bytes().await.unwrap().as_ref(), &[90; 256]);
+        server.await.unwrap();
+
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = upstream.local_addr().unwrap();
+        let count = std::sync::Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        let (started, ready) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let mut started = Some(started);
+            while let Ok(Ok((mut socket, _))) = tokio::time::timeout(Duration::from_millis(500), upstream.accept()).await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).await;
+                if let Some(started) = started.take() { let _ = started.send(()); }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                let _ = socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await;
+            }
+        });
+        let url = register_stream(format!("http://{addr}/data"), "UnitTest".into(), proxy).await.unwrap();
+        let url = reqwest::Url::parse(&url).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", url.port().unwrap())).await.unwrap();
+        client.write_all(format!("GET {} HTTP/1.1\r\nHost: localhost\r\nRange: bytes=2000000-\r\n\r\n", url.path()).as_bytes()).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(2), ready).await.unwrap().unwrap();
+        drop(client);
+        server.await.unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 1, "abandoned seek retried upstream");
+    }
     use super::*;
 
     #[test]

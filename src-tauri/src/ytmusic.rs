@@ -110,9 +110,8 @@ pub fn warm_up_async(proxy: ProxyConfig) {
     });
 }
 
-/// Fast 2-byte Range preflight right past YouTube's 1 MiB wall (`bytes=1048576-1048577`).
-/// Catches IOS/ANDROID/throttled streams that return 206 on 0-512KB but 403 past 1 MiB!
-/// Short tracks (<1 MiB) returning 416 fall back to `bytes=0-1`.
+/// Validate the same bounded range size used by the playback proxy.
+/// A successful two-byte probe does not establish that playback-sized reads work.
 pub async fn probe_stream_playable(
     url: &str,
     user_agent: &str,
@@ -122,9 +121,9 @@ pub async fn probe_stream_playable(
         return (-1, -1);
     };
     let range_hdr = if cfg!(target_os = "android") {
-        "bytes=0-1"
+        "bytes=0-1".to_string()
     } else {
-        "bytes=1048576-1048577"
+        format!("bytes=1048576-{}", 1048576 + crate::yt_proxy::CHUNK_BYTES - 1)
     };
     let mut req = client
         .get(url)
@@ -140,10 +139,13 @@ pub async fn probe_stream_playable(
         Ok(Ok(resp)) => {
             let status = resp.status().as_u16() as i32;
             let ttfb = t0.elapsed().as_millis() as i64;
-            if status == 416 {
+            let short_file = resp.headers().get("content-range").and_then(|v| v.to_str().ok())
+                .and_then(|v| v.rsplit('/').next()).and_then(|v| v.parse::<u64>().ok())
+                .is_some_and(|total| total > 0 && total <= 1048576);
+            if status == 416 && short_file {
                 let mut fb = client
                     .get(url)
-                    .header("Range", "bytes=0-1")
+                    .header("Range", format!("bytes=0-{}", crate::yt_proxy::CHUNK_BYTES - 1))
                     .header("Accept", "*/*");
                 if url.contains("googlevideo.com") && user_agent.starts_with("Mozilla/") {
                     fb = fb
@@ -1784,6 +1786,24 @@ pub async fn resolve_stream_url_fallback(
 
 #[cfg(test)]
 mod tests {
+
+    #[tokio::test]
+    async fn probe_uses_playback_sized_range() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0; 4096];
+            let n = socket.read(&mut request).await.unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).to_ascii_lowercase().contains("range: bytes=1048576-1572863"));
+            socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+        });
+        let proxy = crate::models::ProxyConfig { mode: crate::models::ProxyMode::Direct, url: String::new() };
+        let (status, _) = super::probe_stream_playable(&format!("http://{addr}/test"), "UnitTest", &proxy).await;
+        assert_eq!(status, 403);
+        task.await.unwrap();
+    }
 
     #[tokio::test]
     async fn login_failure_is_scoped_to_video_and_route() {

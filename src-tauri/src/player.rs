@@ -41,8 +41,29 @@ pub fn build_mpv_af_filter(bands: &[f64], normalize: bool) -> String {
     }
 }
 
+pub fn clamp_seek_position(position: f64, duration: f64) -> f64 {
+    if !position.is_finite() { return 0.0; }
+    if duration.is_finite() && duration > 0.0 { position.clamp(0.0, duration) }
+    else { position.max(0.0) }
+}
+
+pub fn eof_is_premature(position: f64, duration: f64, catalog_duration: f64) -> bool {
+    let duration = duration.max(catalog_duration);
+    position.is_finite() && duration.is_finite() && position >= 0.0 && duration > 0.0
+        && duration - position > (duration * 0.02).clamp(5.0, 15.0)
+}
+
+fn mpv_load_command(url: &str, start_position: f64) -> serde_json::Value {
+    if start_position.is_finite() && start_position > 0.0 {
+        serde_json::json!({"command": ["loadfile", url, "replace", -1, {"start": start_position.to_string()}]})
+    } else {
+        serde_json::json!({"command": ["loadfile", url, "replace"]})
+    }
+}
+
 pub enum MpvCmd {
     Load {
+        start_position: f64,
         generation: u64,
         paused: bool,
         url: String,
@@ -209,7 +230,7 @@ impl MpvEngine {
                 tokio::select! {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
-                            MpvCmd::Load { generation, paused, url, proxy, user_agent } => {
+                            MpvCmd::Load { start_position, generation, paused, url, proxy, user_agent } => {
                                 pending.push_back(generation);
                                 let p_val = proxy.unwrap_or_default();
                                 eprintln!("[mpv] load generation={generation} proxied={}", !p_val.is_empty());
@@ -225,7 +246,7 @@ impl MpvEngine {
                                 };
                                 let c_hdr = json!({"command": ["set_property", "http-header-fields", headers]}).to_string() + "\n";
                                 let _ = writer.write_all(c_hdr.as_bytes()).await;
-                                let load = json!({"command": ["loadfile", url, "replace"]}).to_string() + "\n";
+                                let load = mpv_load_command(&url, start_position).to_string() + "\n";
                                 let _ = writer.write_all(load.as_bytes()).await;
                                 let pause = json!({"command": ["set_property", "pause", paused]}).to_string() + "\n";
                                 let _ = writer.write_all(pause.as_bytes()).await;
@@ -433,14 +454,14 @@ impl MpvEngine {
                 tokio::select! {
                     Some(cmd) = cmd_rx.recv() => {
                         match cmd {
-                            MpvCmd::Load { generation, paused, url, proxy, user_agent } => {
+                            MpvCmd::Load { start_position, generation, paused, url, proxy, user_agent } => {
                                 active_gen = generation;
                                 last_buf = None;
                                 last_paused = None;
                                 was_ended = false;
                                 let _ = handle.run_mobile_plugin::<Value>(
                                     "load",
-                                    json!({ "url": url, "proxy": proxy, "userAgent": user_agent }),
+                                    json!({ "url": url, "proxy": proxy, "userAgent": user_agent, "startPosition": start_position }),
                                 );
                                 if paused {
                                     let _ = handle.run_mobile_plugin::<Value>("setPause", json!({ "paused": true }));
@@ -707,6 +728,35 @@ pub(crate) fn should_ignore_player_error(resolving_generation: u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn seek_position_stays_within_track() {
+        assert_eq!(super::clamp_seek_position(500.0, 180.0), 180.0);
+        assert_eq!(super::clamp_seek_position(-10.0, 180.0), 0.0);
+        assert_eq!(super::clamp_seek_position(140.0, 180.0), 140.0);
+        assert_eq!(super::clamp_seek_position(f64::NAN, 180.0), 0.0);
+        assert_eq!(super::clamp_seek_position(140.0, 0.0), 140.0);
+    }
+
+    #[test]
+    fn eof_guard_distinguishes_truncation_from_end_and_seek() {
+        assert!(super::eof_is_premature(42.0, 240.0, 0.0));
+        assert!(super::eof_is_premature(2.0, 2.0, 35.0));
+        assert!(!super::eof_is_premature(239.4, 240.0, 241.0));
+        assert!(super::eof_is_premature(0.0, 240.0, 0.0));
+        assert!(!super::eof_is_premature(239.4, 240.0, 0.0));
+        assert!(!super::eof_is_premature(250.0, 240.0, 0.0));
+        assert!(!super::eof_is_premature(1.0, 2.0, 0.0));
+        assert!(!super::eof_is_premature(42.0, 0.0, 0.0));
+        assert!(!super::eof_is_premature(f64::NAN, 240.0, 0.0));
+    }
+
+    #[test]
+    fn recovery_position_is_file_local_and_new_tracks_start_normally() {
+        let cmd = super::mpv_load_command("local-test.opus", 42.5);
+        assert_eq!(cmd["command"][4]["start"], "42.5");
+        assert_eq!(super::mpv_load_command("local-test.opus", 0.0)["command"].as_array().unwrap().len(), 3);
+    }
     use super::*;
 
     #[test]

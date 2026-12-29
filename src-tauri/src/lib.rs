@@ -288,12 +288,17 @@ fn proxy_cfg_for_playback(
 }
 
 async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), String> {
+    play_track_at_index_if_generation(state, index, None).await
+}
+
+async fn play_track_at_index_if_generation(state: &AppState, index: usize, expected: Option<u64>) -> Result<(), String> {
     if !state.mpv.available() {
         return Err("Нет соединения с mpv. Перезапустите ScoutDeck".into());
     }
     let my_gen;
     let mut track = {
         let mut snap = state.snapshot.write().await;
+        if expected.is_some_and(|generation| state.play_generation.load(Ordering::SeqCst) != generation) { return Ok(()); }
         if index >= snap.queue.len() {
             return Err("Индекс вне очереди".into());
         }
@@ -532,6 +537,7 @@ async fn play_track_at_index(state: &AppState, index: usize) -> Result<(), Strin
         });
         yt_perf::mark_load(my_gen);
         state.mpv.send(MpvCmd::Load {
+            start_position: 0.0,
             generation: my_gen,
             paused: !snap.wants_playback,
             url: stream_url,
@@ -1583,7 +1589,12 @@ async fn set_playback(state: &AppState, desired: Option<bool>) -> Result<(), Str
 }
 
 async fn stop_playback(state: &AppState) {
+    stop_playback_if_generation(state, None).await;
+}
+
+async fn stop_playback_if_generation(state: &AppState, expected: Option<u64>) {
     let mut s = state.snapshot.write().await;
+    if expected.is_some_and(|generation| state.play_generation.load(Ordering::SeqCst) != generation) { return; }
     state.play_generation.fetch_add(1, Ordering::SeqCst);
     state.resolving_generation.store(0, Ordering::SeqCst);
     state.has_loaded.store(false, Ordering::SeqCst);
@@ -1597,9 +1608,13 @@ async fn stop_playback(state: &AppState) {
 }
 
 async fn advance_or_auto_wave(state: &Arc<AppState>) -> Result<(), String> {
-    let generation = state.play_generation.load(Ordering::SeqCst);
+    advance_or_auto_wave_for_generation(state, state.play_generation.load(Ordering::SeqCst)).await
+}
+
+async fn advance_or_auto_wave_for_generation(state: &Arc<AppState>, generation: u64) -> Result<(), String> {
     let (next_idx, cur_track, existing_ids) = {
         let snap = state.snapshot.read().await;
+        if state.play_generation.load(Ordering::SeqCst) != generation { return Ok(()); }
         let ids: std::collections::HashSet<String> =
             snap.queue.iter().map(|t| t.id.clone()).collect();
         let next = if snap.shuffle {
@@ -1611,7 +1626,7 @@ async fn advance_or_auto_wave(state: &Arc<AppState>) -> Result<(), String> {
         (next, snap.current_track.clone(), ids)
     };
     if let Some(idx) = next_idx {
-        return play_track_at_index(state, idx).await;
+        return play_track_at_index_if_generation(state, idx, Some(generation)).await;
     }
 
     let cfg = state.config.read().await.clone();
@@ -1663,23 +1678,25 @@ async fn advance_or_auto_wave(state: &Arc<AppState>) -> Result<(), String> {
             if !fresh.is_empty() {
                 let start_idx = {
                     let mut snap = state.snapshot.write().await;
+                    if state.play_generation.load(Ordering::SeqCst) != generation { return Ok(()); }
                     let idx = snap.queue.len();
                     snap.queue.extend(fresh);
                     idx
                 };
-                return play_track_at_index(state, start_idx).await;
+                return play_track_at_index_if_generation(state, start_idx, Some(generation)).await;
             }
         }
     }
 
     if state.play_generation.load(Ordering::SeqCst) == generation {
-        stop_playback(state).await;
+        stop_playback_if_generation(state, Some(generation)).await;
     }
     Ok(())
 }
 
 #[tauri::command]
 async fn next_track(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    eprintln!("[player] next source=interface");
     advance_or_auto_wave(&state).await
 }
 
@@ -1717,13 +1734,18 @@ async fn previous_track(state: &AppState) -> Result<(), String> {
 
 #[tauri::command]
 async fn seek_to(position: f64, state: State<'_, Arc<AppState>>) -> Result<(), String> {
-    state.mpv.send(MpvCmd::Seek(position));
-    {
-        let mut snap = state.snapshot.write().await;
-        snap.position = position;
-    }
-    emit_snapshot(&state).await;
+    seek_playback(&state, position).await;
     Ok(())
+}
+
+async fn seek_playback(state: &AppState, position: f64) {
+    let mut snap = state.snapshot.write().await;
+    let position = crate::player::clamp_seek_position(position, snap.duration);
+    eprintln!("[player] seek generation={} position={position:.2}", state.play_generation.load(Ordering::SeqCst));
+    snap.position = position;
+    state.mpv.send(MpvCmd::Seek(position));
+    drop(snap);
+    emit_snapshot(state).await;
 }
 
 #[tauri::command]
@@ -3754,6 +3776,16 @@ pub fn run() {
                     if generation == 0 || generation != st_ev.play_generation.load(Ordering::SeqCst) {
                         continue;
                     }
+                    let ev = if matches!(ev, PlayerEvent::TrackEnded) {
+                        let snap = st_ev.snapshot.read().await;
+                        if st_ev.play_generation.load(Ordering::SeqCst) != generation { continue; }
+                        let expected = snap.current_track.as_ref().map(|t| t.duration as f64).unwrap_or(0.0);
+                        let premature = crate::player::eof_is_premature(snap.position, snap.duration, expected);
+                        eprintln!("[player] eof generation={generation} position={:.2} duration={:.2} expected={expected:.2} premature={premature}", snap.position, snap.duration);
+                        if premature {
+                            PlayerEvent::Error("Поток оборвался до конца трека".into())
+                        } else { ev }
+                    } else { ev };
                     match ev {
                         PlayerEvent::Position(pos) => {
                             if st_ev.resolving_generation.load(Ordering::SeqCst) != 0 {
@@ -3827,8 +3859,13 @@ pub fn run() {
                             if st_ev.resolving_generation.load(Ordering::SeqCst) != 0 {
                                 continue;
                             }
-                            st_ev.has_loaded.store(false, Ordering::SeqCst);
-                            if let Err(message) = advance_or_auto_wave(&st_ev).await {
+                            let snapshot = st_ev.snapshot.read().await;
+                            if st_ev.play_generation.load(Ordering::SeqCst) != generation
+                                || !st_ev.has_loaded.swap(false, Ordering::SeqCst) {
+                                continue;
+                            }
+                            drop(snapshot);
+                            if let Err(message) = advance_or_auto_wave_for_generation(&st_ev, generation).await {
                                 let _ = st_ev.app_handle.emit("player-error", message);
                             }
                         }
@@ -3871,6 +3908,9 @@ pub fn run() {
                             let gen_now = generation;
                             let cur_track = st_ev.snapshot.read().await.current_track.clone();
                             if let Some(track) = cur_track {
+                                if track.source == Source::Yt {
+                                    st_ev.stream_cache.write().await.remove(&track.id);
+                                }
                                 if track.source == Source::Vk && st_ev.mpv.available() && retried_gen != Some(gen_now)
                                     && track.stream_url.is_some() && !audio_cache::is_track_cached(&track)
                                 {
@@ -3894,6 +3934,7 @@ pub fn run() {
                                         }
                                         if let Ok(url) = refreshed {
                                             st_ev.mpv.send(MpvCmd::Load {
+                                                start_position: s.position.max(0.0),
                                                 generation: gen_now,
                                                 paused: !s.wants_playback,
                                                 url,
@@ -3984,6 +4025,7 @@ pub fn run() {
                                                 }
                                                 yt_perf::mark_load(gen_now);
                                                 st_retry.mpv.send(MpvCmd::Load {
+                                                    start_position: snap.position.max(0.0),
                                                     generation: gen_now,
                                                     paused: !snap.wants_playback,
                                                     url: load_url_proxy.0,
@@ -4062,6 +4104,7 @@ pub fn run() {
                         }
                         MprisCommand::Stop => stop_playback(&st_cmd).await,
                         MprisCommand::Next => {
+                            eprintln!("[player] next source=mpris_or_tray");
                             let st = st_cmd.clone();
                             tauri::async_runtime::spawn(async move {
                                 let _ = advance_or_auto_wave(&st).await;
@@ -4078,11 +4121,11 @@ pub fn run() {
                                 let s = st_cmd.snapshot.read().await;
                                 (s.position + (offset_us as f64 / 1_000_000.0)).max(0.0)
                             };
-                            st_cmd.mpv.send(MpvCmd::Seek(new_pos));
+                            seek_playback(&st_cmd, new_pos).await;
                         }
                         MprisCommand::SetPosition(pos_us) => {
                             let new_pos = (pos_us as f64 / 1_000_000.0).max(0.0);
-                            st_cmd.mpv.send(MpvCmd::Seek(new_pos));
+                            seek_playback(&st_cmd, new_pos).await;
                         }
                         MprisCommand::SetVolume(vol) => {
                             st_cmd.mpv.send(MpvCmd::SetVolume(vol));
