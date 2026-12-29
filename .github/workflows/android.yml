@@ -1,9 +1,6 @@
 name: Build ScoutDeck Android APK
 
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch:
 
 permissions:
