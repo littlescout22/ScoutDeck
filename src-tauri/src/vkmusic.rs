@@ -2,6 +2,42 @@ use crate::config::build_client;
 use crate::models::{Playlist, ProxyConfig, Source, Track};
 use serde_json::Value;
 
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
+use tokio::sync::{Mutex, RwLock};
+use crate::models::AppConfig;
+static AUTH_CONFIG: OnceLock<Arc<RwLock<AppConfig>>> = OnceLock::new();
+static REFRESH: Mutex<()> = Mutex::const_new(());
+static TOKEN_ALIASES: OnceLock<RwLock<HashMap<String, String>>> = OnceLock::new();
+pub fn set_auth_config(config: Arc<RwLock<AppConfig>>) { let _ = AUTH_CONFIG.set(config); }
+pub fn user_agent(token: &str) -> &'static str { if token.starts_with("vk1.a.") { VK_WEB_UA } else { VK_UA } }
+pub async fn current_token(token: &str) -> String {
+    TOKEN_ALIASES.get_or_init(|| RwLock::new(HashMap::new())).read().await.get(token).cloned().unwrap_or_else(|| token.to_string())
+}
+fn auth_error(status: u16, value: &Value) -> bool {
+    status == 401 || value.pointer("/error/error_code").and_then(Value::as_i64) == Some(5)
+}
+async fn refresh_token(failed: &str, proxy: &ProxyConfig) -> anyhow::Result<String> {
+    let _guard = REFRESH.lock().await;
+    let current = current_token(failed).await;
+    if current != failed { return Ok(current); }
+    let config = AUTH_CONFIG.get().ok_or_else(|| anyhow::anyhow!("VK: сессия недоступна"))?;
+    let cfg = config.read().await.clone();
+    anyhow::ensure!(cfg.vk_token.as_deref() == Some(failed), "Сессия VK изменилась");
+    let cookie = cfg.vk_cookie.clone().or_else(read_webkit_vk_cookies).ok_or_else(|| anyhow::anyhow!("Токен VK истёк. Войдите через окно VK для автоматического обновления"))?;
+    let (fresh, uid) = fetch_web_token(&cookie, proxy).await?;
+    anyhow::ensure!(cfg.vk_user_id.is_none() || uid.is_none() || cfg.vk_user_id == uid, "Обновление VK вернуло другой аккаунт. Войдите заново");
+    let mut cfg = config.write().await;
+    anyhow::ensure!(cfg.vk_token.as_deref() == Some(failed), "Сессия VK изменилась во время обновления");
+    cfg.vk_token = Some(fresh.clone()); cfg.vk_cookie = Some(cookie);
+    if uid.is_some() { cfg.vk_user_id = uid; }
+    crate::config::save_config(&cfg)?;
+    let mut aliases = TOKEN_ALIASES.get_or_init(|| RwLock::new(HashMap::new())).write().await;
+    for value in aliases.values_mut() { if value == failed { *value = fresh.clone(); } }
+    aliases.insert(failed.to_string(), fresh.clone());
+    Ok(fresh)
+}
+
 pub const VK_UA: &str =
     "KateMobileAndroid/56 lite-460 (Android 4.4.2; SDK 19; x86; unknown Android SDK built for x86; en)";
 
@@ -223,41 +259,24 @@ fn parse_vk_track(item: &Value, liked: bool) -> Option<Track> {
     })
 }
 
-async fn vk_call(
-    method: &str,
-    params: &[(&str, String)],
-    token: &str,
-    proxy: &ProxyConfig,
-) -> anyhow::Result<Value> {
-    let ua = if token.starts_with("vk1.a.") {
-        VK_WEB_UA
-    } else {
-        VK_UA
-    };
-    let client = build_client(proxy, ua)?;
-    let url = format!("https://api.vk.ru/method/{method}");
-
-    let mut form: Vec<(&str, String)> = params.to_vec();
-    form.push(("access_token", token.to_string()));
-    form.push(("v", "5.131".to_string()));
-
-    let resp: Value = client
-        .post(&url)
-        .header("Origin", "https://vk.ru")
-        .header("Referer", "https://vk.ru/")
-        .form(&form)
-        .send()
-        .await?
-        .json()
-        .await?;
-    if let Some(err) = resp.get("error") {
-        let msg = err
-            .get("error_msg")
-            .and_then(|m| m.as_str())
-            .unwrap_or("VK API error");
-        anyhow::bail!("VK API: {msg}");
+async fn vk_call(method: &str, params: &[(&str, String)], token: &str, proxy: &ProxyConfig) -> anyhow::Result<Value> {
+    let mut token = current_token(token).await;
+    for attempt in 0..2 {
+        let client = build_client(proxy, user_agent(&token))?;
+        let mut form = params.to_vec();
+        form.push(("access_token", token.clone())); form.push(("v", "5.131".to_string()));
+        let response = client.post(format!("https://api.vk.ru/method/{method}"))
+            .header("Origin", "https://vk.ru").header("Referer", "https://vk.ru/").form(&form).send().await?;
+        let status = response.status().as_u16();
+        let value: Value = response.json().await.unwrap_or(Value::Null);
+        if auth_error(status, &value) && attempt == 0 { token = refresh_token(&token, proxy).await?; continue; }
+        anyhow::ensure!((200..300).contains(&status), "VK HTTP {status}");
+        if let Some(error) = value.get("error") {
+            anyhow::bail!("VK API {}: {}", error["error_code"], error["error_msg"].as_str().unwrap_or("ошибка запроса"));
+        }
+        return value.get("response").cloned().ok_or_else(|| anyhow::anyhow!("VK: отсутствует результат запроса"));
     }
-    Ok(resp.get("response").cloned().unwrap_or(Value::Null))
+    anyhow::bail!("Не удалось обновить токен VK")
 }
 
 pub async fn get_my_audio(
@@ -515,13 +534,19 @@ pub async fn get_selections_playlists(
     Ok(out)
 }
 
+pub async fn get_account_id(token: &str, proxy: &ProxyConfig) -> anyhow::Result<i64> {
+    let response = vk_call("users.get", &[], token, proxy).await?;
+    response.as_array().and_then(|users| users.first()).and_then(|user| user["id"].as_i64())
+        .filter(|id| *id > 0).ok_or_else(|| anyhow::anyhow!("VK не вернул идентификатор аккаунта"))
+}
+
 pub async fn add_track_to_vk(
     token: &str,
     owner_id: i64,
     audio_id: &str,
     proxy: &ProxyConfig,
 ) -> anyhow::Result<()> {
-    let _ = vk_call(
+    let response = vk_call(
         "audio.add",
         &[
             ("owner_id", owner_id.to_string()),
@@ -531,6 +556,7 @@ pub async fn add_track_to_vk(
         proxy,
     )
     .await?;
+    anyhow::ensure!(response.as_i64().is_some_and(|id| id > 0), "VK не подтвердил добавление трека");
     Ok(())
 }
 
@@ -745,4 +771,15 @@ pub async fn get_my_audio_web(
     }
 
     Ok(tracks)
+}
+
+#[cfg(test)]
+mod auth_tests {
+    #[test] fn only_auth_failure_refreshes_session() {
+        assert!(super::auth_error(401, &serde_json::Value::Null));
+        assert!(super::auth_error(200, &serde_json::json!({"error":{"error_code":5}})));
+        assert!(!super::auth_error(200, &serde_json::json!({"error":{"error_code":15}})));
+        assert!(!super::auth_error(429, &serde_json::Value::Null));
+        assert!(super::user_agent("vk1.a.example").starts_with("Mozilla/"));
+    }
 }

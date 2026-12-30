@@ -4504,3 +4504,23 @@ html:not(.is-android) .snow-canvas { opacity: .24; }
   #deck-queue-next { display: block; max-width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 12px; }
 }
 html[data-theme] body.mini-mode .deck-queue-preview { display: none; }
+
+/* Actionable notifications and keyboard access. */
+.toast {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  max-width: min(680px, calc(100vw - 32px));
+  width: max-content;
+  border-radius: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.toast button { pointer-events: auto; flex: none; margin-left: 0 !important; }
+.toast button:focus-visible, .pl-play:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.playlist-card:focus-within .pl-play { opacity: 1; visibility: visible; }
+.library-error-actions { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }

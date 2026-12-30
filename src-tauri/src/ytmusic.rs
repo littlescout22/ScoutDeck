@@ -17,14 +17,19 @@ const VISITOR_DATA_TTL_SECS: u64 = 1800;
 static BLOCKED_PROFILES: OnceLock<RwLock<HashMap<String, Instant>>> = OnceLock::new();
 static SEARCH_CACHE: OnceLock<RwLock<HashMap<String, (Vec<Track>, Instant)>>> = OnceLock::new();
 static PLAYLIST_CACHE: OnceLock<RwLock<HashMap<String, (Vec<Track>, Instant)>>> = OnceLock::new();
-static VISITOR_DATA_CACHE: OnceLock<RwLock<Option<(String, Instant)>>> = OnceLock::new();
+static VISITOR_DATA_CACHE: OnceLock<RwLock<HashMap<String, (String, Instant)>>> = OnceLock::new();
 
-fn visitor_data_store() -> &'static RwLock<Option<(String, Instant)>> {
-    VISITOR_DATA_CACHE.get_or_init(|| RwLock::new(None))
+fn visitor_data_store() -> &'static RwLock<HashMap<String, (String, Instant)>> {
+    VISITOR_DATA_CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn visitor_route_key(proxy: &ProxyConfig) -> String {
+    format!("{:?}|{}", proxy.mode, crate::config::effective_proxy_url(proxy).unwrap_or_default())
 }
 
 async fn get_visitor_data(proxy: &ProxyConfig) -> Option<String> {
-    if let Some((vd, ts)) = visitor_data_store().read().await.clone() {
+    let route_key = visitor_route_key(proxy);
+    if let Some((vd, ts)) = visitor_data_store().read().await.get(&route_key).cloned() {
         if ts.elapsed().as_secs() < VISITOR_DATA_TTL_SECS && !vd.is_empty() {
             return Some(vd);
         }
@@ -46,7 +51,10 @@ async fn get_visitor_data(proxy: &ProxyConfig) -> Option<String> {
     if vd.len() < 10 {
         return None;
     }
-    *visitor_data_store().write().await = Some((vd.clone(), Instant::now()));
+    let mut store = visitor_data_store().write().await;
+    store.retain(|_, (_, at)| at.elapsed().as_secs() < VISITOR_DATA_TTL_SECS);
+    if store.len() >= 16 { store.clear(); }
+    store.insert(route_key, (vd.clone(), Instant::now()));
     Some(vd)
 }
 
@@ -75,6 +83,12 @@ async fn mark_profile_blocked(key: &str, duration: Duration) {
     store.retain(|_, until| *until > Instant::now());
     if store.len() >= 256 { store.clear(); }
     store.insert(key.to_string(), Instant::now() + duration);
+}
+
+pub async fn clear_account_caches() {
+    playlist_cache_store().write().await.clear();
+    search_cache_store().write().await.clear();
+    clear_profile_failures().await;
 }
 
 pub async fn clear_profile_failures() {
@@ -529,6 +543,140 @@ fn collect_web_videos_recursive(val: &Value, out: &mut Vec<Track>, limit: usize)
     }
 }
 
+fn normalize_search_text(input: &str) -> String {
+    input
+        .to_lowercase()
+        .replace('ё', "е")
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn levenshtein_dist(a: &str, b: &str) -> usize {
+    if a == b {
+        return 0;
+    }
+    let a_chars: Vec<char> = a.chars().collect();
+    let b_chars: Vec<char> = b.chars().collect();
+    if a_chars.is_empty() {
+        return b_chars.len();
+    }
+    if b_chars.is_empty() {
+        return a_chars.len();
+    }
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+    for (i, ca) in a_chars.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, cb) in b_chars.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[b_chars.len()]
+}
+
+pub fn search_relevance_score(query: &str, track: &Track) -> i32 {
+    let q = normalize_search_text(query);
+    if q.is_empty() {
+        return 0;
+    }
+    let title = normalize_search_text(&track.title);
+    let artist = normalize_search_text(&track.artist);
+    let combined = format!("{artist} {title}");
+    let mut score = 0i32;
+
+    if title == q {
+        score += 120;
+    } else if title.starts_with(&q) {
+        score += 80;
+    } else if title.contains(&q) {
+        score += 55;
+    }
+
+    if artist == q {
+        score += 105;
+    } else if artist.starts_with(&q) {
+        score += 70;
+    } else if artist.contains(&q) {
+        score += 48;
+    }
+
+    if combined.contains(&q) {
+        score += 30;
+    }
+
+    let haystack_tokens: Vec<&str> = combined.split_whitespace().collect();
+    for qt in q.split_whitespace() {
+        if haystack_tokens.iter().any(|ht| *ht == qt) {
+            score += 24;
+        } else if haystack_tokens.iter().any(|ht| ht.starts_with(qt)) {
+            score += 15;
+        } else {
+            let qlen = qt.chars().count();
+            if qlen >= 3 {
+                let max_ed = if qlen <= 5 { 1 } else { 2 };
+                let best_ed = haystack_tokens
+                    .iter()
+                    .map(|ht| levenshtein_dist(qt, ht))
+                    .min()
+                    .unwrap_or(max_ed + 1);
+                if best_ed <= max_ed {
+                    score += if best_ed == 1 { 12 } else { 7 };
+                }
+            }
+        }
+    }
+    score
+}
+
+pub fn rank_tracks_by_query(query: &str, tracks: &mut [Track]) {
+    if query.trim().is_empty() || tracks.len() <= 1 {
+        return;
+    }
+    tracks.sort_by_key(|t| std::cmp::Reverse(search_relevance_score(query, t)));
+}
+
+fn extract_artist_browse_id(val: &Value) -> Option<String> {
+    match val {
+        Value::Object(map) => {
+            if let Some(r) = map.get("musicResponsiveListItemRenderer") {
+                if let Some(bid) = r
+                    .get("navigationEndpoint")
+                    .and_then(|n| n.get("browseEndpoint"))
+                    .and_then(|b| b.get("browseId"))
+                    .and_then(|id| id.as_str())
+                {
+                    if bid.starts_with("UC") {
+                        return Some(bid.to_string());
+                    }
+                }
+            }
+            for v in map.values() {
+                if let Some(bid) = extract_artist_browse_id(v) {
+                    return Some(bid);
+                }
+            }
+            None
+        }
+        Value::Array(arr) => {
+            for v in arr {
+                if let Some(bid) = extract_artist_browse_id(v) {
+                    return Some(bid);
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 async fn search_ytm_with_params(
     query: &str,
     params: Option<&str>,
@@ -554,7 +702,28 @@ async fn search_ytm_with_params(
         .await?;
 
     let mut tracks = Vec::new();
-    collect_tracks_recursive(&resp, &mut tracks, 25);
+    let limit = 60usize;
+    collect_tracks_recursive(&resp, &mut tracks, limit);
+    if tracks.len() < limit {
+        if let Some(tok) = extract_continuation_token(&resp) {
+            let cont_body = json!({
+                "context": web_remix_context(),
+                "continuation": tok
+            });
+            if let Ok(r) = client
+                .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+                .header("Origin", "https://music.youtube.com")
+                .header("Referer", "https://music.youtube.com/")
+                .json(&cont_body)
+                .send()
+                .await
+            {
+                if let Ok(cont_json) = r.json::<Value>().await {
+                    collect_tracks_recursive(&cont_json, &mut tracks, limit);
+                }
+            }
+        }
+    }
     Ok(tracks)
 }
 
@@ -581,7 +750,91 @@ async fn search_youtube_web(query: &str, proxy: &ProxyConfig) -> anyhow::Result<
         .json()
         .await?;
     let mut tracks = Vec::new();
-    collect_web_videos_recursive(&resp, &mut tracks, 20);
+    collect_web_videos_recursive(&resp, &mut tracks, 35);
+    Ok(tracks)
+}
+
+pub async fn get_artist_tracks(
+    artist_name: &str,
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+) -> anyhow::Result<Vec<Track>> {
+    let clean = artist_name.trim();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = build_client(proxy, YT_UA)?;
+    let search_body = json!({
+        "context": web_remix_context(),
+        "query": clean,
+        "params": "EgWKAQIgAWoKEAMQBBAJEAoQBQ%3D%3D"
+    });
+    let mut tracks = Vec::new();
+    if let Ok(r) = client
+        .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&search_body)
+        .send()
+        .await
+    {
+        if let Ok(val) = r.json::<Value>().await {
+            if let Some(bid) = extract_artist_browse_id(&val) {
+                if let Ok(br) = yt_browse(&bid, cookie, sapisid, proxy).await {
+                    collect_tracks_recursive(&br, &mut tracks, 50);
+                }
+            }
+        }
+    }
+    if tracks.len() < 12 {
+        if let Ok(found) = search_ytm_with_params(clean, Some("EgWKAQIIAWoMEAMQBBAJEAoQBRAV"), proxy).await {
+            for t in found {
+                if !tracks.iter().any(|x| x.id == t.id) {
+                    tracks.push(t);
+                }
+            }
+        }
+    }
+    rank_tracks_by_query(clean, &mut tracks);
+    Ok(tracks)
+}
+
+pub async fn get_related_tracks(
+    video_id: &str,
+    cookie: Option<&str>,
+    sapisid: Option<&str>,
+    proxy: &ProxyConfig,
+    limit: usize,
+) -> anyhow::Result<Vec<Track>> {
+    let vid = video_id.trim();
+    if vid.is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = build_client(proxy, YT_UA)?;
+    let body = json!({
+        "context": web_remix_context(),
+        "videoId": vid,
+        "playlistId": format!("RDAMVM{vid}"),
+        "isAudioOnly": true
+    });
+    let mut req = client
+        .post("https://music.youtube.com/youtubei/v1/next?prettyPrint=false")
+        .header("Origin", "https://music.youtube.com")
+        .header("Referer", "https://music.youtube.com/")
+        .json(&body);
+    if let Some(c) = cookie.filter(|s| !s.is_empty()) {
+        req = req.header("Cookie", c);
+        req = req.header("X-Origin", "https://music.youtube.com");
+        if let Some(sap) = sapisid.filter(|s| !s.is_empty()) {
+            req = req.header("Authorization", build_sapisid_auth(sap));
+        }
+    }
+    let resp: Value = req.send().await?.json().await?;
+    let mut tracks = Vec::new();
+    collect_next_tracks_recursive(&resp, &mut tracks, limit.max(10) + 1);
+    tracks.retain(|t| t.id != vid);
+    tracks.truncate(limit.max(1));
     Ok(tracks)
 }
 
@@ -628,6 +881,7 @@ pub async fn search(query: &str, proxy: &ProxyConfig) -> anyhow::Result<Vec<Trac
             merged.extend(fb);
         }
     }
+    rank_tracks_by_query(query, &mut merged);
 
     crate::yt_perf::record_search_ms(t0.elapsed().as_millis() as i64);
     if !merged.is_empty() && !cache_key.is_empty() {
@@ -933,6 +1187,21 @@ pub async fn create_playlist(
         .ok_or_else(|| anyhow::anyhow!("YouTube не вернул playlistId при создании плейлиста"))
 }
 
+fn ensure_playlist_edit_succeeded(response: &Value) -> anyhow::Result<()> {
+    anyhow::ensure!(response.get("status").and_then(Value::as_str).is_some_and(|s| s.eq_ignore_ascii_case("STATUS_SUCCEEDED")),
+        "YouTube не подтвердил изменение плейлиста");
+    Ok(())
+}
+
+#[cfg(test)] mod playlist_edit_tests {
+    #[test] fn missing_or_failed_status_is_not_success() {
+        for value in [serde_json::json!({}), serde_json::json!({"error":{}}), serde_json::json!({"status":"STATUS_FAILED"})] {
+            assert!(super::ensure_playlist_edit_succeeded(&value).is_err());
+        }
+        assert!(super::ensure_playlist_edit_succeeded(&serde_json::json!({"status":"STATUS_SUCCEEDED"})).is_ok());
+    }
+}
+
 pub async fn add_to_playlist(
     playlist_id: &str,
     video_id: &str,
@@ -952,11 +1221,7 @@ pub async fn add_to_playlist(
         ]
     });
     let resp = yt_authed_post("browse/edit_playlist", body, cookie, sapisid, proxy).await?;
-    if let Some(status) = resp.get("status").and_then(|v| v.as_str()) {
-        if !status.eq_ignore_ascii_case("STATUS_SUCCEEDED") {
-            anyhow::bail!("YouTube edit_playlist вернул статус: {status}");
-        }
-    }
+    ensure_playlist_edit_succeeded(&resp)?;
     playlist_cache_store().write().await.clear();
     Ok(())
 }
@@ -996,11 +1261,7 @@ pub async fn remove_from_playlist(
         "actions": [action]
     });
     let resp = yt_authed_post("browse/edit_playlist", body, cookie, sapisid, proxy).await?;
-    if let Some(status) = resp.get("status").and_then(|v| v.as_str()) {
-        if !status.eq_ignore_ascii_case("STATUS_SUCCEEDED") {
-            anyhow::bail!("YouTube edit_playlist вернул статус: {status}");
-        }
-    }
+    ensure_playlist_edit_succeeded(&resp)?;
     playlist_cache_store().write().await.clear();
     Ok(())
 }
@@ -1359,12 +1620,31 @@ pub(crate) fn extract_best_audio_url(val: &Value) -> Option<String> {
     extract_best_audio_stream(val, true).map(|(u, _)| u)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ResolveFailure { Unavailable, LoginRequired, Forbidden, Other }
+
+fn playability_failure_tag(status: &str, reason: &str) -> String {
+    let reason = reason.trim().trim_end_matches('.').to_lowercase();
+    if status == "UNPLAYABLE" && matches!(reason.as_str(),
+        "this video is not available" | "video unavailable" | "видео недоступно" | "это видео недоступно") {
+        "UNAVAILABLE_VIDEO".into()
+    } else { status.to_string() }
+}
+
+fn classify_route_failure(statuses: &[String], attempts: usize) -> ResolveFailure {
+    if attempts == 0 || statuses.len() != attempts { return ResolveFailure::Other; }
+    if statuses.iter().all(|s| s == "UNAVAILABLE_VIDEO") { ResolveFailure::Unavailable }
+    else if statuses.iter().all(|s| s == "LOGIN_REQUIRED") { ResolveFailure::LoginRequired }
+    else if statuses.iter().all(|s| s == "HTTP_403") { ResolveFailure::Forbidden }
+    else { ResolveFailure::Other }
+}
+
 async fn resolve_via_innertube_race(
     video_id: &str,
     proxy: &ProxyConfig,
     start_idx: usize,
     prefer_opus: bool,
-) -> Option<ResolvedYtStream> {
+) -> Result<ResolvedYtStream, ResolveFailure> {
     let endpoints = [
         "https://music.youtube.com/youtubei/v1/player?prettyPrint=false",
         "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
@@ -1422,10 +1702,12 @@ async fn resolve_via_innertube_race(
 
     let active_profiles: Vec<_> = INNERTUBE_CLIENTS.iter().skip(start_idx).collect();
 
-    let visitor_data = get_visitor_data(proxy).await;
-
+    let mut last_failure = ResolveFailure::Other;
     for cand_proxy in proxy_candidates {
+        let visitor_data = get_visitor_data(&cand_proxy).await;
         let mut join_set = tokio::task::JoinSet::new();
+        let statuses = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let mut attempts = 0;
         for prof in &active_profiles {
             let block_key = profile_block_key(video_id, &cand_proxy, prof.name);
             if is_profile_blocked(&block_key).await { continue; }
@@ -1467,6 +1749,8 @@ async fn resolve_via_innertube_race(
                 let vd_c = vd_hdr.clone();
                 let p_check = cand_proxy_inner.clone();
                 let block_key = block_key.clone();
+                let statuses = statuses.clone();
+                attempts += 1;
                 join_set.spawn(async move {
                     let t0 = Instant::now();
                     let mut req = c.post(endpoint).json(&b);
@@ -1481,12 +1765,16 @@ async fn resolve_via_innertube_race(
                     let res = req.send().await.ok()?;
                     let dns_tls_ms = t0.elapsed().as_millis() as i64;
                     if !res.status().is_success() {
+                        statuses.lock().unwrap().push(format!("HTTP_{}", res.status().as_u16()));
+                        eprintln!("YT_PERF profile={prof_name} route={:?} player_http_status={} action=try_next", p_check.mode, res.status().as_u16());
                         return None;
                     }
                     let val = res.json::<Value>().await.ok()?;
                     if let Some(st) = val.get("playabilityStatus") {
                         let status_str = st.get("status").and_then(|s| s.as_str()).unwrap_or("");
                         if !status_str.is_empty() && !status_str.eq_ignore_ascii_case("OK") {
+                            statuses.lock().unwrap().push(playability_failure_tag(status_str, st.get("reason").and_then(Value::as_str).unwrap_or("")));
+                            eprintln!("YT_PERF profile={prof_name} route={:?} playability={status_str} action=try_next", p_check.mode);
                             if status_str.eq_ignore_ascii_case("LOGIN_REQUIRED") {
                                 // LOGIN_REQUIRED may concern one video or network route.
                                 // Never disable this client for the whole library.
@@ -1495,10 +1783,15 @@ async fn resolve_via_innertube_race(
                             return None;
                         }
                     }
-                    let (url, is_opus) = extract_best_audio_stream(&val, prefer_opus)?;
+                    let Some((url, is_opus)) = extract_best_audio_stream(&val, prefer_opus) else {
+                        statuses.lock().unwrap().push("NO_STREAM".into());
+                        return None;
+                    };
                     // Verify stream accepts reads past YouTube's 1 MiB wall (mpv rejects capped URLs with HTTP 403!)
                     let (probe_code, probe_ms) = probe_stream_playable(&url, prof_ua, &p_check).await;
                     if !(200..300).contains(&probe_code) {
+                        statuses.lock().unwrap().push(format!("HTTP_{probe_code}"));
+                        eprintln!("YT_PERF profile={prof_name} route={:?} http_status={probe_code} probe_ms={probe_ms} action=try_next", p_check.mode);
                         return None;
                     }
                     Some(ResolvedYtStream {
@@ -1518,11 +1811,18 @@ async fn resolve_via_innertube_race(
         while let Some(joined) = join_set.join_next().await {
             if let Ok(Some(hit)) = joined {
                 join_set.abort_all();
-                return Some(hit);
+                return Ok(hit);
             }
         }
+        let failure = classify_route_failure(&statuses.lock().unwrap(), attempts);
+        if failure == ResolveFailure::Unavailable {
+            // Every attempted client agrees: do not repeat unavailable videos via tools
+            // and turn a track-specific failure into a generic 10-20 second timeout.
+            return Err(failure);
+        }
+        if failure != ResolveFailure::Other { last_failure = failure; }
     }
-    None
+    Err(last_failure)
 }
 
 async fn resolve_via_innertube(
@@ -1532,6 +1832,7 @@ async fn resolve_via_innertube(
 ) -> Option<(String, String, Option<String>)> {
     resolve_via_innertube_race(video_id, proxy, start_idx, true)
         .await
+        .ok()
         .map(|r| (r.url, r.ua, r.playback_proxy))
 }
 
@@ -1551,9 +1852,11 @@ pub async fn resolve_stream_detailed(
     start_idx: usize,
 ) -> anyhow::Result<ResolvedYtStream> {
     // 1. Parallel InnerTube race first (fast path matching Android)
-    if let Some(resolved) = resolve_via_innertube_race(video_id, proxy, start_idx, prefer_opus).await {
-        return Ok(resolved);
-    }
+    let failure = match resolve_via_innertube_race(video_id, proxy, start_idx, prefer_opus).await {
+        Ok(resolved) => return Ok(resolved),
+        Err(ResolveFailure::Unavailable) => anyhow::bail!("YT_UNAVAILABLE: Этот трек недоступен на YouTube через выбранное подключение. Найдите другую версию."),
+        Err(failure) => failure,
+    };
 
     // Validate before returning so playback, retries and prefetch share the same checks.
     #[cfg(not(target_os = "android"))]
@@ -1575,7 +1878,11 @@ pub async fn resolve_stream_detailed(
         });
     }
 
-    anyhow::bail!("Не удалось получить аудиопоток YouTube Music")
+    match failure {
+        ResolveFailure::LoginRequired => anyhow::bail!("YT_LOGIN_REQUIRED: YouTube требует вход или проверку подключения. Проверьте авторизацию и маршрут YouTube в настройках."),
+        ResolveFailure::Forbidden => anyhow::bail!("YouTube отклонил аудиопоток (HTTP 403). Проверьте VPN и авторизацию YouTube."),
+        _ => anyhow::bail!("Не удалось получить аудиопоток YouTube Music"),
+    }
 }
 
 #[allow(dead_code)]
@@ -1911,6 +2218,32 @@ mod tests {
     }
 
     #[test]
+    fn unanimous_unavailability_is_distinct_from_login_network_and_http_errors() {
+        let statuses = |s: &str| vec![s.to_string(); 8];
+        assert_eq!(classify_route_failure(&statuses("UNAVAILABLE_VIDEO"), 8), ResolveFailure::Unavailable);
+        assert_eq!(classify_route_failure(&statuses("LOGIN_REQUIRED"), 8), ResolveFailure::LoginRequired);
+        assert_eq!(classify_route_failure(&statuses("HTTP_403"), 8), ResolveFailure::Forbidden);
+        assert_eq!(classify_route_failure(&statuses("UNAVAILABLE_VIDEO"), 9), ResolveFailure::Other);
+        assert_eq!(classify_route_failure(&[], 0), ResolveFailure::Other);
+        assert_eq!(classify_route_failure(&statuses("UNPLAYABLE"), 8), ResolveFailure::Other);
+        assert_eq!(playability_failure_tag("UNPLAYABLE", "Видео недоступно."), "UNAVAILABLE_VIDEO");
+        assert_eq!(playability_failure_tag("UNPLAYABLE", "This video is not available"), "UNAVAILABLE_VIDEO");
+        assert_eq!(playability_failure_tag("UNPLAYABLE", "This content is not available on this app"), "UNPLAYABLE");
+        let mut mixed = statuses("UNAVAILABLE_VIDEO"); mixed[0] = "LOGIN_REQUIRED".into();
+        assert_eq!(classify_route_failure(&mixed, 8), ResolveFailure::Other);
+    }
+
+    #[test]
+    fn visitor_sessions_are_scoped_to_route_and_proxy_endpoint() {
+        let a = ProxyConfig { mode: crate::models::ProxyMode::Custom, url: "http://127.0.0.1:10809".into() };
+        let b = ProxyConfig { mode: crate::models::ProxyMode::Custom, url: "http://127.0.0.1:2080".into() };
+        let direct = ProxyConfig { mode: crate::models::ProxyMode::Direct, url: String::new() };
+        assert_eq!(visitor_route_key(&a), visitor_route_key(&a.clone()));
+        assert_ne!(visitor_route_key(&a), visitor_route_key(&b));
+        assert_ne!(visitor_route_key(&a), visitor_route_key(&direct));
+    }
+
+    #[test]
     fn innertube_clients_order_and_fallback_skip() {
         assert_eq!(INNERTUBE_CLIENTS[0].name, "VISIONOS");
         let names: Vec<&str> = INNERTUBE_CLIENTS.iter().map(|c| c.name).collect();
@@ -1921,5 +2254,30 @@ mod tests {
         let android = INNERTUBE_CLIENTS.iter().find(|c| c.name == "ANDROID").unwrap();
         assert_eq!(android.version, "20.10.38");
         assert!(INNERTUBE_CLIENTS[1..].len() >= 3);
+    }
+
+    #[test]
+    fn fuzzy_search_ranking_handles_typos_and_yo() {
+        let mk = |id: &str, title: &str, artist: &str| Track {
+            id: id.into(),
+            source: Source::Yt,
+            title: title.into(),
+            artist: artist.into(),
+            album: None,
+            duration: 180,
+            cover_url: None,
+            stream_url: None,
+            liked: false,
+            owner_id: None,
+            access_key: None,
+        };
+        let mut tracks = vec![
+            mk("1", "Random Mix", "DJ Unknown"),
+            mk("2", "Blinding Lights", "The Weeknd"),
+            mk("3", "Все идет по плану", "Гражданская оборона"),
+        ];
+        rank_tracks_by_query("blinding lites weeknd", &mut tracks);
+        assert_eq!(tracks[0].id, "2");
+        assert!(search_relevance_score("всё идёт", &tracks.iter().find(|t| t.id == "3").unwrap()) > 20);
     }
 }

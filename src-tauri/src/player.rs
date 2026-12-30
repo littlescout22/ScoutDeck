@@ -23,7 +23,7 @@ pub fn build_mpv_af_filter(bands: &[f64], normalize: bool) -> String {
         .iter()
         .enumerate()
         .filter_map(|(i, &freq)| {
-            let g = bands.get(i).copied().unwrap_or(0.0).clamp(-12.0, 12.0);
+            let g = bands.get(i).copied().filter(|v| v.is_finite()).unwrap_or(0.0).clamp(-12.0, 12.0);
             if g.abs() < 0.05 {
                 None
             } else {
@@ -103,6 +103,7 @@ pub enum PlayerEvent {
     AudioCodec(Option<String>),
     #[allow(dead_code)]
     Error(String),
+    EffectError(String),
 }
 
 #[cfg(not(target_os = "android"))]
@@ -137,6 +138,7 @@ impl MpvEngine {
             .arg("--no-video")
             .arg("--no-terminal")
             .arg("--audio-display=no")
+            .arg(format!("--audio-client-name=ScoutDeck-{}", std::process::id()))
             .arg("--ytdl=no")
             .arg("--cache=yes")
             .arg("--cache-secs=30")
@@ -266,7 +268,7 @@ impl MpvEngine {
                             }
                             MpvCmd::SetAf { bands, normalize } => {
                                 let af = build_mpv_af_filter(&bands, normalize);
-                                let c = json!({"command": ["set_property", "af", af]}).to_string() + "\n";
+                                let c = json!({"command": ["set_property", "af", af], "request_id": 7001}).to_string() + "\n";
                                 let _ = writer.write_all(c.as_bytes()).await;
                             }
                             MpvCmd::SetMetadata { .. } => {}
@@ -289,6 +291,9 @@ impl MpvEngine {
                             break;
                         };
                         if let Ok(val) = serde_json::from_str::<Value>(&line) {
+                            if val.get("request_id").and_then(Value::as_u64) == Some(7001) && val.get("error").and_then(Value::as_str).is_some_and(|e| e != "success") {
+                                let _ = event_tx.send((active_gen, PlayerEvent::EffectError(format!("Ошибка эквалайзера mpv: {}", val["error"]))));
+                            }
                             if let Some(ev) = val.get("event").and_then(|v| v.as_str()) {
                                 match ev {
                                     "start-file" => {

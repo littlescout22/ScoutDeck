@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod audio_cache;
+#[cfg(target_os = "linux")]
+mod audio_focus;
 mod config;
 mod inhibit;
 mod lyrics;
@@ -77,6 +79,9 @@ struct AppState {
     download_notify: Arc<tokio::sync::Notify>,
     shuffle_state: Arc<Mutex<ShuffleState>>,
     has_loaded: AtomicBool,
+    focus_pause_generation: AtomicU64,
+    vk_auth_generation: AtomicU64,
+    yt_auth_generation: AtomicU64,
     play_generation: AtomicU64,
     resolving_generation: AtomicU64,
     mpv: MpvEngine,
@@ -355,7 +360,7 @@ async fn play_track_at_index_if_generation(state: &AppState, index: usize, expec
                     Ok((
                         url,
                         mpv_proxy_arg(&cfg.proxies.vk),
-                        Some(vkmusic::VK_UA.to_string()),
+                        Some(vkmusic::user_agent(&ensure_vk_token(state).await?).to_string()),
                     ))
                 }
                 .await,
@@ -893,6 +898,9 @@ async fn save_app_config(
         bands: new_cfg.eq_bands.clone(),
         normalize: new_cfg.normalize_audio,
     });
+    if !new_cfg.pause_on_external_audio {
+        state.focus_pause_generation.store(0, Ordering::SeqCst);
+    }
     audio_cache::set_offline_dir_override(new_cfg.offline_dir.as_deref());
     let saved_prof = new_cfg.warp_profile.clone();
     let route_changed = {
@@ -900,6 +908,11 @@ async fn save_app_config(
         // Playlist commands may have updated these after the settings screen opened.
         new_cfg.custom_yt_playlists.clone_from(&cfg.custom_yt_playlists);
         new_cfg.saved_yt_playlist_id.clone_from(&cfg.saved_yt_playlist_id);
+        new_cfg.vk_token.clone_from(&cfg.vk_token);
+        new_cfg.vk_cookie.clone_from(&cfg.vk_cookie);
+        new_cfg.vk_user_id = cfg.vk_user_id;
+        new_cfg.yt_cookie.clone_from(&cfg.yt_cookie);
+        new_cfg.yt_sapisid.clone_from(&cfg.yt_sapisid);
         let changed = cfg.proxies.yt.mode != new_cfg.proxies.yt.mode
             || cfg.proxies.yt.url != new_cfg.proxies.yt.url;
         save_config(&new_cfg).map_err(|e| e.to_string())?;
@@ -1266,7 +1279,7 @@ async fn resolve_and_cache_track(state: &AppState, track: &Track) -> Result<bool
                         .await
                         .map_err(|e| e.to_string())?
                 };
-                (u, vkmusic::VK_UA.to_string(), cfg.proxies.vk.clone())
+                (u, vkmusic::user_agent(&ensure_vk_token(state).await?).to_string(), cfg.proxies.vk.clone())
             }
             Source::Yt => {
                 let cached = {
@@ -1571,6 +1584,7 @@ async fn toggle_play(state: State<'_, Arc<AppState>>) -> Result<(), String> {
 }
 
 async fn set_playback(state: &AppState, desired: Option<bool>) -> Result<(), String> {
+    state.focus_pause_generation.store(0, Ordering::SeqCst);
     let mut s = state.snapshot.write().await;
     let play = desired.unwrap_or(!s.wants_playback);
     if !state.has_loaded.load(Ordering::SeqCst)
@@ -1835,23 +1849,51 @@ async fn cycle_repeat(state: State<'_, Arc<AppState>>) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "android"))]
+fn create_auth_directory(service: &str, generation: u64) -> Result<std::path::PathBuf, String> {
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|e| e.to_string())?.as_nanos();
+    let path = std::env::temp_dir().join(format!("scoutdeck-{service}-auth-{}-{generation}-{nonce}", std::process::id()));
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)] {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&path).map_err(|e| format!("Не удалось создать окно входа: {e}"))?;
+    Ok(path)
+}
+
+#[cfg(not(target_os = "android"))]
+struct AuthDirectory(std::path::PathBuf);
+#[cfg(not(target_os = "android"))]
+impl Drop for AuthDirectory {
+    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+}
+
+fn commit_auth_config(cfg: &mut AppConfig, update: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
+    let mut next = cfg.clone();
+    update(&mut next);
+    save_config(&next).map_err(|e| format!("Не удалось сохранить аккаунт: {e}"))?;
+    *cfg = next;
+    Ok(())
+}
+
 async fn ensure_vk_token(state: &AppState) -> Result<String, String> {
+    let auth_gen = state.vk_auth_generation.load(Ordering::SeqCst);
     let cfg = state.config.read().await.clone();
     if let Some(tok) = cfg.vk_token.as_deref() {
-        return Ok(tok.to_string());
+        return Ok(vkmusic::current_token(tok).await);
     }
-    let cookie_opt = cfg.vk_cookie.or_else(vkmusic::read_webkit_vk_cookies);
+    let cookie_opt = cfg.vk_cookie;
     if let Some(cookie) = cookie_opt {
         let (tok, uid) = vkmusic::fetch_web_token(&cookie, &cfg.proxies.vk)
             .await
             .map_err(|e| e.to_string())?;
         let mut w = state.config.write().await;
-        w.vk_cookie = Some(cookie);
-        w.vk_token = Some(tok.clone());
-        if uid.is_some() {
-            w.vk_user_id = uid;
-        }
-        let _ = save_config(&w);
+        if state.vk_auth_generation.load(Ordering::SeqCst) != auth_gen { return Err("Вход VK отменён".into()); }
+        commit_auth_config(&mut w, |next| {
+            next.vk_cookie = Some(cookie); next.vk_token = Some(tok.clone());
+            if uid.is_some() { next.vk_user_id = uid; }
+        })?;
         return Ok(tok);
     }
     Err("Не выполнен вход в VK".to_string())
@@ -1879,42 +1921,27 @@ async fn get_home(state: State<'_, Arc<AppState>>) -> Result<HomeData, String> {
         jams
     };
     let yt_liked_fut = async {
-        if let (Some(c), Some(s)) = (cfg.yt_cookie.as_deref(), cfg.yt_sapisid.as_deref()) {
-            ytmusic::get_liked_songs(c, s, &cfg.proxies.yt)
-                .await
-                .unwrap_or_default()
-        } else {
-            Vec::new()
+        let mut tracks = if let (Some(c), Some(s)) = (cfg.yt_cookie.as_deref(), cfg.yt_sapisid.as_deref()) {
+            ytmusic::get_liked_songs(c, s, &cfg.proxies.yt).await.unwrap_or_default()
+        } else { Vec::new() };
+        if let Ok(playlists) = smart_playlists::load_local_playlists() {
+            if let Some(local) = playlists.into_iter().find(|p| p.id == smart_playlists::LOCAL_YT_LIKED_ID) {
+                for track in local.tracks {
+                    if !tracks.iter().any(|t| t.id == track.id) { tracks.push(track); }
+                }
+            }
         }
+        tracks
     };
 
     let vk_token = ensure_vk_token(&state).await.ok();
     if let Some(token) = vk_token.as_deref() {
         let my_fut = vkmusic::get_my_audio(token, 0, &cfg.proxies.vk);
         let rec_fut = vkmusic::get_recommendations(token, 40, &cfg.proxies.vk);
-        let (mut my_res, rec_res, yt_liked, yt_charts_res, yt_jams) =
+        let (my_res, rec_res, yt_liked, yt_charts_res, yt_jams) =
             tokio::join!(my_fut, rec_fut, yt_liked_fut, yt_charts_fut, yt_jams_fut);
 
-        // If token expired, refresh once from vk_cookie
-        let mut vk_error = None;
-        if let Err(ref _e) = my_res {
-            if let Some(cookie) = cfg.vk_cookie.as_deref() {
-                if let Ok((new_tok, uid)) = vkmusic::fetch_web_token(cookie, &cfg.proxies.vk).await {
-                    {
-                        let mut w = state.config.write().await;
-                        w.vk_token = Some(new_tok.clone());
-                        if uid.is_some() {
-                            w.vk_user_id = uid;
-                        }
-                        let _ = save_config(&w);
-                    }
-                    my_res = vkmusic::get_my_audio(&new_tok, 0, &cfg.proxies.vk).await;
-                }
-            }
-            if let Err(ref err2) = my_res {
-                vk_error = Some(err2.to_string());
-            }
-        }
+        let vk_error = my_res.as_ref().err().map(ToString::to_string);
 
         let local_yt_liked = smart_playlists::local_yt_liked_ids();
         let mut yt_liked = yt_liked;
@@ -2027,7 +2054,7 @@ async fn run_search_detailed(
             Ok(tok) => tok,
             Err(err) => return (Vec::new(), Some(err)),
         };
-        match vkmusic::search(&token, q, 25, &cfg.proxies.vk).await {
+        match vkmusic::search(&token, q, 60, &cfg.proxies.vk).await {
             Ok(list) => (list, None),
             Err(err1) => {
                 // Retry once after refreshing token via vk_cookie
@@ -2043,7 +2070,7 @@ async fn run_search_detailed(
                             }
                             let _ = save_config(&w);
                         }
-                        if let Ok(list) = vkmusic::search(&new_tok, q, 25, &cfg.proxies.vk).await {
+                        if let Ok(list) = vkmusic::search(&new_tok, q, 60, &cfg.proxies.vk).await {
                             return (list, None);
                         }
                     }
@@ -2075,7 +2102,7 @@ async fn run_search_detailed(
     let vk_count = vk_res.len();
     let yt_count = yt_res.len();
 
-    let tracks = if source == "vk" {
+    let mut tracks = if source == "vk" {
         vk_res
     } else if source == "yt" {
         yt_res
@@ -2092,6 +2119,7 @@ async fn run_search_detailed(
         }
         merged
     };
+    ytmusic::rank_tracks_by_query(q, &mut tracks);
 
     SearchDetailedResult {
         tracks,
@@ -2110,6 +2138,92 @@ async fn search_all(
 ) -> Result<Vec<Track>, String> {
     let mode = source.unwrap_or_else(|| "all".to_string());
     Ok(run_search_detailed(&query, &mode, state.inner()).await.tracks)
+}
+
+#[tauri::command]
+async fn get_related_tracks(
+    track: Track,
+    limit: Option<usize>,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<Track>, String> {
+    let cfg = state.config.read().await.clone();
+    let max_items = limit.unwrap_or(30).clamp(5, 60);
+    let seed_id = if track.source == Source::Yt {
+        track.id.clone()
+    } else {
+        let q = format!("{} {}", track.artist, track.title);
+        ytmusic::search(&q, &cfg.proxies.yt)
+            .await
+            .ok()
+            .and_then(|list| list.into_iter().next().map(|t| t.id))
+            .unwrap_or_default()
+    };
+    let mut out = if !seed_id.is_empty() {
+        ytmusic::get_related_tracks(
+            &seed_id,
+            cfg.yt_cookie.as_deref(),
+            cfg.yt_sapisid.as_deref(),
+            &cfg.proxies.yt,
+            max_items,
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if out.is_empty() {
+        out = ytmusic::search(&format!("{} radio", track.artist), &cfg.proxies.yt)
+            .await
+            .unwrap_or_default();
+        out.retain(|t| t.id != track.id);
+    }
+    let local_yt_liked = smart_playlists::local_yt_liked_ids();
+    for t in &mut out {
+        if local_yt_liked.contains(&t.id) {
+            t.liked = true;
+        }
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+async fn get_artist_tracks(
+    artist_name: String,
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<Track>, String> {
+    let cfg = state.config.read().await.clone();
+    let clean = artist_name.trim();
+    if clean.is_empty() {
+        return Ok(Vec::new());
+    }
+    let yt_fut = ytmusic::get_artist_tracks(
+        clean,
+        cfg.yt_cookie.as_deref(),
+        cfg.yt_sapisid.as_deref(),
+        &cfg.proxies.yt,
+    );
+    let vk_fut = async {
+        let token = ensure_vk_token(&state).await.ok()?;
+        vkmusic::search(&token, clean, 35, &cfg.proxies.vk).await.ok()
+    };
+    let (yt_res, vk_res) = tokio::join!(yt_fut, vk_fut);
+    let mut merged = Vec::new();
+    let local_yt_liked = smart_playlists::local_yt_liked_ids();
+    for mut t in yt_res.unwrap_or_default() {
+        if local_yt_liked.contains(&t.id) {
+            t.liked = true;
+        }
+        if !merged.iter().any(|x: &Track| x.id == t.id && x.source == t.source) {
+            merged.push(t);
+        }
+    }
+    for t in vk_res.unwrap_or_default() {
+        if !merged.iter().any(|x: &Track| x.id == t.id && x.source == t.source) {
+            merged.push(t);
+        }
+    }
+    ytmusic::rank_tracks_by_query(clean, &mut merged);
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -2308,6 +2422,8 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
                         } else {
                             ytmusic::remove_from_playlist(&id, &vid, None, &cookie, &sapisid, &proxy).await
                         }
+                    } else if liked_now {
+                        Err(anyhow::anyhow!("Не удалось найти или создать плейлист ScoutDeck Saved"))
                     } else {
                         Ok(())
                     };
@@ -2326,6 +2442,7 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
                             format!("Сохранено локально, но YouTube не ответил: {e}"),
                         ),
                     };
+                    let _ = st_sync.app_handle.emit("library-changed", ());
                     let _ = st_sync.app_handle.emit(
                         "like-sync-status",
                         serde_json::json!({
@@ -2367,6 +2484,7 @@ async fn toggle_like(track: Track, state: State<'_, Arc<AppState>>) -> Result<bo
         }
     }
     emit_snapshot(&state).await;
+    let _ = state.app_handle.emit("library-changed", ());
     Ok(new_liked)
 }
 
@@ -2500,15 +2618,32 @@ async fn generate_smart_playlist(
         }
     }
 
-    let queries = smart_playlists::mood_search_queries(mood.as_str(), &seed_artists);
     let cfg = state.config.read().await.clone();
 
     let mut discovered: Vec<Track> = Vec::new();
     let mut seen_new: std::collections::HashSet<String> = std::collections::HashSet::new();
 
-    for q in queries {
-        if let Ok(found) = ytmusic::search(&q, &cfg.proxies.yt).await {
-            for t in found {
+    // 1. Prefer real contextual recommendations via YT Music RDAMVM radio from liked/recent seeds
+    let mut yt_seeds: Vec<String> = Vec::new();
+    for t in recent.iter().chain(pool.iter().filter(|t| t.liked)) {
+        if t.source == Source::Yt && !yt_seeds.contains(&t.id) {
+            yt_seeds.push(t.id.clone());
+            if yt_seeds.len() >= 3 {
+                break;
+            }
+        }
+    }
+    for seed_id in yt_seeds {
+        if let Ok(rel) = ytmusic::get_related_tracks(
+            &seed_id,
+            cfg.yt_cookie.as_deref(),
+            cfg.yt_sapisid.as_deref(),
+            &cfg.proxies.yt,
+            20,
+        )
+        .await
+        {
+            for t in rel {
                 if seen_new.insert(t.id.clone()) && !known_ids.contains(&t.id) {
                     discovered.push(t);
                 }
@@ -2516,6 +2651,23 @@ async fn generate_smart_playlist(
         }
         if discovered.len() >= limit {
             break;
+        }
+    }
+
+    // 2. Supplement with seed-based mood queries only if related radio didn't fill the limit
+    if discovered.len() < limit {
+        let queries = smart_playlists::mood_search_queries(mood.as_str(), &seed_artists);
+        for q in queries {
+            if let Ok(found) = ytmusic::search(&q, &cfg.proxies.yt).await {
+                for t in found {
+                    if seen_new.insert(t.id.clone()) && !known_ids.contains(&t.id) {
+                        discovered.push(t);
+                    }
+                }
+            }
+            if discovered.len() >= limit {
+                break;
+            }
         }
     }
 
@@ -2642,6 +2794,7 @@ async fn save_track_to_yt_playlist(
         .await
         .map_err(|e| format!("Не удалось добавить в плейлист YouTube: {e}"))?;
 
+    let _ = state.app_handle.emit("library-changed", ());
     Ok(SavedYtResult {
         playlist_id: final_pl_id,
         playlist_title: saved_title.to_string(),
@@ -2740,6 +2893,7 @@ async fn save_track_to_vk(
             vkmusic::add_track_to_vk(&token, owner_id, audio_id, &cfg.proxies.vk)
                 .await
                 .map_err(|e| format!("Ошибка добавления в VK: {e}"))?;
+            let _ = state.app_handle.emit("library-changed", ());
             Ok(track.title)
         }
         Source::Yt => {
@@ -2758,6 +2912,7 @@ async fn save_track_to_vk(
             vkmusic::add_track_to_vk(&token, owner_id, audio_id, &cfg.proxies.vk)
                 .await
                 .map_err(|e| format!("Ошибка добавления в VK: {e}"))?;
+            let _ = state.app_handle.emit("library-changed", ());
             Ok(best.title)
         }
     }
@@ -3244,18 +3399,13 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         return Ok(());
     }
 
+    let auth_gen = state.vk_auth_generation.fetch_add(1, Ordering::SeqCst) + 1;
+
     let parsed_url: url::Url = "https://vk.ru/"
         .parse()
         .map_err(|e: url::ParseError| e.to_string())?;
 
-    let auth_data_dir = std::env::temp_dir().join(format!(
-        "scoutdeck-vk-auth-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0)
-    ));
-    let _ = std::fs::create_dir_all(&auth_data_dir);
+    let auth_data_dir = create_auth_directory("vk", auth_gen)?;
 
     let _win = WebviewWindowBuilder::new(&app, "vk-auth", WebviewUrl::External(parsed_url))
         .title("Вход в VK по QR-коду")
@@ -3263,7 +3413,7 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         .resizable(true)
         .data_directory(auth_data_dir.clone())
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| { let _ = std::fs::remove_dir_all(&auth_data_dir); e.to_string() })?;
 
     let st_poll = state.inner().clone();
     let app_poll = app.clone();
@@ -3280,8 +3430,12 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
     .collect();
 
     tauri::async_runtime::spawn(async move {
+        let _auth_directory = AuthDirectory(auth_data_dir.clone());
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+            if st_poll.vk_auth_generation.load(Ordering::SeqCst) != auth_gen {
+                let _ = std::fs::remove_dir_all(&auth_data_dir); break;
+            }
             let Some(w) = app_poll.get_webview_window("vk-auth") else {
                 let _ = std::fs::remove_dir_all(&auth_data_dir);
                 break;
@@ -3317,12 +3471,13 @@ async fn open_vk_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
                     Ok((tok, uid)) => {
                         {
                             let mut cfg = st_poll.config.write().await;
-                            cfg.vk_cookie = Some(cookie_str);
-                            cfg.vk_token = Some(tok);
-                            if uid.is_some() {
-                                cfg.vk_user_id = uid;
+                            if st_poll.vk_auth_generation.load(Ordering::SeqCst) != auth_gen { break; }
+                            if let Err(error) = commit_auth_config(&mut cfg, |next| {
+                                next.vk_cookie = Some(cookie_str); next.vk_token = Some(tok); next.vk_user_id = uid;
+                            }) {
+                                let _ = app_poll.emit("auth-error", error);
+                                let _ = w.close(); let _ = std::fs::remove_dir_all(&auth_data_dir); break;
                             }
-                            let _ = save_config(&cfg);
                         }
                         let _ = w.close();
                         let _ = std::fs::remove_dir_all(&auth_data_dir);
@@ -3349,6 +3504,9 @@ async fn vk_login_password(
     captcha_key: Option<String>,
     state: State<'_, Arc<AppState>>,
 ) -> Result<vkmusic::VkAuthResult, String> {
+    let auth_gen = state.vk_auth_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    #[cfg(not(target_os = "android"))]
+    if let Some(window) = state.app_handle.get_webview_window("vk-auth") { let _ = window.close(); }
     let proxy = state.config.read().await.proxies.vk.clone();
     let res = vkmusic::auth_password(
         login.trim(),
@@ -3364,10 +3522,10 @@ async fn vk_login_password(
     if let vkmusic::VkAuthResult::Ok { ref token, user_id } = res {
         {
             let mut cfg = state.config.write().await;
-            cfg.vk_token = Some(token.clone());
-            cfg.vk_user_id = Some(user_id);
-            cfg.vk_cookie = None;
-            let _ = save_config(&cfg);
+            if state.vk_auth_generation.load(Ordering::SeqCst) != auth_gen { return Err("Вход VK отменён".into()); }
+            commit_auth_config(&mut cfg, |next| {
+                next.vk_token = Some(token.clone()); next.vk_user_id = Some(user_id); next.vk_cookie = None;
+            })?;
         }
         let _ = state.app_handle.emit("vk-auth-changed", true);
     }
@@ -3377,6 +3535,9 @@ async fn vk_login_password(
 
 #[tauri::command]
 async fn vk_login_token(token: String, state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    let auth_gen = state.vk_auth_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    #[cfg(not(target_os = "android"))]
+    if let Some(window) = state.app_handle.get_webview_window("vk-auth") { let _ = window.close(); }
     let raw = token.trim();
     let extracted = if let Some(pos) = raw.find("access_token=") {
         let after = &raw[pos + "access_token=".len()..];
@@ -3393,11 +3554,12 @@ async fn vk_login_token(token: String, state: State<'_, Arc<AppState>>) -> Resul
     vkmusic::get_my_audio(&clean, 1, &proxy)
         .await
         .map_err(|e| format!("Токен не подошёл: {e}"))?;
+    let account_id = vkmusic::get_account_id(&clean, &proxy).await.map_err(|e| e.to_string())?;
 
     {
         let mut cfg = state.config.write().await;
-        cfg.vk_token = Some(clean);
-        let _ = save_config(&cfg);
+        if state.vk_auth_generation.load(Ordering::SeqCst) != auth_gen { return Err("Вход VK отменён".into()); }
+        commit_auth_config(&mut cfg, |next| { next.vk_token = Some(clean); next.vk_cookie = None; next.vk_user_id = Some(account_id); })?;
     }
     let _ = state.app_handle.emit("vk-auth-changed", true);
     Ok(())
@@ -3405,12 +3567,14 @@ async fn vk_login_token(token: String, state: State<'_, Arc<AppState>>) -> Resul
 
 #[tauri::command]
 async fn logout_vk(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.vk_auth_generation.fetch_add(1, Ordering::SeqCst);
+    #[cfg(not(target_os = "android"))]
+    if let Some(window) = state.app_handle.get_webview_window("vk-auth") { let _ = window.close(); }
     {
         let mut cfg = state.config.write().await;
-        cfg.vk_token = None;
-        cfg.vk_cookie = None;
-        cfg.vk_user_id = None;
-        save_config(&cfg).map_err(|e| e.to_string())?;
+        commit_auth_config(&mut cfg, |next| {
+            next.vk_token = None; next.vk_cookie = None; next.vk_user_id = None;
+        })?;
     }
     let _ = state.app_handle.emit("vk-auth-changed", false);
     Ok(())
@@ -3430,28 +3594,41 @@ async fn open_yt_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
         return Ok(());
     }
 
+    let auth_gen = state.yt_auth_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    let auth_data_dir = create_auth_directory("yt", auth_gen)?;
+    let route = state.config.read().await.proxies.yt.clone();
+
     let parsed_url: url::Url =
         "https://accounts.google.com/ServiceLogin?continue=https://music.youtube.com/"
             .parse()
             .map_err(|e: url::ParseError| e.to_string())?;
 
-    let _win = WebviewWindowBuilder::new(&app, "yt-auth", WebviewUrl::External(parsed_url))
+    let mut builder = WebviewWindowBuilder::new(&app, "yt-auth", WebviewUrl::External(parsed_url))
         .title("Вход в YouTube Music")
         .inner_size(540.0, 680.0)
         .resizable(true)
         .user_agent(ytmusic::YT_UA)
-        .build()
-        .map_err(|e| e.to_string())?;
+        .data_directory(auth_data_dir.clone());
+    if let Some(proxy) = crate::config::effective_proxy_url(&route) {
+        let proxy = proxy.replace("socks5h://", "socks5://").parse().map_err(|e| format!("Прокси окна входа: {e}"))?;
+        builder = builder.proxy_url(proxy);
+    }
+    let _win = builder.build()
+        .map_err(|e| { let _ = std::fs::remove_dir_all(&auth_data_dir); e.to_string() })?;
 
     let st_poll = state.inner().clone();
     let app_poll = app.clone();
     let yt_base: url::Url = "https://music.youtube.com".parse().unwrap();
 
     tauri::async_runtime::spawn(async move {
+        let _auth_directory = AuthDirectory(auth_data_dir.clone());
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            if st_poll.yt_auth_generation.load(Ordering::SeqCst) != auth_gen {
+                let _ = std::fs::remove_dir_all(&auth_data_dir); break;
+            }
             let Some(w) = app_poll.get_webview_window("yt-auth") else {
-                break;
+                let _ = std::fs::remove_dir_all(&auth_data_dir); break;
             };
             let on_ytm = w
                 .url()
@@ -3463,7 +3640,7 @@ async fn open_yt_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
             if let Ok(cookies) = w.cookies_for_url(yt_base.clone()) {
                 let sapisid = cookies
                     .iter()
-                    .find(|c| c.name() == "SAPISID" || c.name() == "__Secure-3PAPISID")
+                    .find(|c| c.name() == "SAPISID" || c.name() == "__Secure-3PAPISID" || c.name() == "__Secure-1PAPISID")
                     .map(|c| c.value().to_string())
                     .filter(|v| !v.is_empty());
                 if let Some(sap) = sapisid {
@@ -3474,11 +3651,19 @@ async fn open_yt_login(app: AppHandle, state: State<'_, Arc<AppState>>) -> Resul
                         .join("; ");
                     {
                         let mut cfg = st_poll.config.write().await;
-                        cfg.yt_cookie = Some(cookie_str);
-                        cfg.yt_sapisid = Some(sap);
-                        let _ = save_config(&cfg);
+                        if st_poll.yt_auth_generation.load(Ordering::SeqCst) != auth_gen { break; }
+                        if let Err(error) = commit_auth_config(&mut cfg, |next| {
+                            next.saved_yt_playlist_id = None;
+                            next.yt_cookie = Some(cookie_str); next.yt_sapisid = Some(sap);
+                        }) {
+                            let _ = app_poll.emit("auth-error", error);
+                            let _ = w.close(); let _ = std::fs::remove_dir_all(&auth_data_dir); break;
+                        }
                     }
+                    st_poll.stream_cache.write().await.clear();
+                    ytmusic::clear_account_caches().await;
                     let _ = w.close();
+                    let _ = std::fs::remove_dir_all(&auth_data_dir);
                     let _ = app_poll.emit("yt-auth-changed", true);
                     break;
                 }
@@ -3494,6 +3679,9 @@ async fn yt_login_cookie(
     cookie: String,
     state: State<'_, Arc<AppState>>,
 ) -> Result<(), String> {
+    let auth_gen = state.yt_auth_generation.fetch_add(1, Ordering::SeqCst) + 1;
+    #[cfg(not(target_os = "android"))]
+    if let Some(window) = state.app_handle.get_webview_window("yt-auth") { let _ = window.close(); }
     let clean = cookie.trim().to_string();
     if clean.is_empty() {
         return Err("Вставьте строку Cookie от music.youtube.com".into());
@@ -3523,23 +3711,30 @@ async fn yt_login_cookie(
 
     {
         let mut cfg = state.config.write().await;
-        cfg.yt_cookie = Some(clean);
-        cfg.yt_sapisid = Some(sapisid);
-        save_config(&cfg).map_err(|e| e.to_string())?;
+        if state.yt_auth_generation.load(Ordering::SeqCst) != auth_gen { return Err("Вход YouTube отменён".into()); }
+        commit_auth_config(&mut cfg, |next| {
+            next.saved_yt_playlist_id = None; next.yt_cookie = Some(clean); next.yt_sapisid = Some(sapisid);
+        })?;
     }
+    state.stream_cache.write().await.clear();
+    ytmusic::clear_account_caches().await;
     let _ = state.app_handle.emit("yt-auth-changed", true);
     Ok(())
 }
 
 #[tauri::command]
 async fn logout_yt(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    state.yt_auth_generation.fetch_add(1, Ordering::SeqCst);
+    #[cfg(not(target_os = "android"))]
+    if let Some(window) = state.app_handle.get_webview_window("yt-auth") { let _ = window.close(); }
     {
         let mut cfg = state.config.write().await;
-        cfg.saved_yt_playlist_id = None;
-        cfg.yt_cookie = None;
-        cfg.yt_sapisid = None;
-        save_config(&cfg).map_err(|e| e.to_string())?;
+        commit_auth_config(&mut cfg, |next| {
+            next.saved_yt_playlist_id = None; next.yt_cookie = None; next.yt_sapisid = None;
+        })?;
     }
+    state.stream_cache.write().await.clear();
+    ytmusic::clear_account_caches().await;
     let _ = state.app_handle.emit("yt-auth-changed", false);
     Ok(())
 }
@@ -3639,6 +3834,9 @@ pub fn run() {
                 download_notify: Arc::new(tokio::sync::Notify::new()),
                 shuffle_state: Arc::new(Mutex::new(ShuffleState::default())),
                 has_loaded: AtomicBool::new(false),
+                focus_pause_generation: AtomicU64::new(0),
+                vk_auth_generation: AtomicU64::new(0),
+                yt_auth_generation: AtomicU64::new(0),
                 play_generation: AtomicU64::new(0),
                 resolving_generation: AtomicU64::new(0),
                 mpv,
@@ -3649,7 +3847,10 @@ pub fn run() {
                 app_handle: app_handle.clone(),
             });
 
+            vkmusic::set_auth_config(state.config.clone());
             app.manage(state.clone());
+            #[cfg(target_os = "linux")]
+            audio_focus::start(state.clone());
 
             // Pre-warm DNS + TLS connection pool to YouTube Music in background
             {
@@ -3780,6 +3981,10 @@ pub fn run() {
                 #[cfg(target_os = "linux")]
                 let mut notified_gen = 0;
                 while let Some((generation, ev)) = ev_rx.recv().await {
+                    if let PlayerEvent::EffectError(ref message) = ev {
+                        let _ = st_ev.app_handle.emit("audio-effect-error", message);
+                        continue;
+                    }
                     if generation == 0 || generation != st_ev.play_generation.load(Ordering::SeqCst) {
                         continue;
                     }
@@ -3906,6 +4111,9 @@ pub fn run() {
                                 emit_snapshot(&st_ev).await;
                             }
                         }
+                        PlayerEvent::EffectError(message) => {
+                            let _ = st_ev.app_handle.emit("audio-effect-error", message);
+                        }
                         PlayerEvent::Error(err_msg) => {
                             if crate::player::should_ignore_player_error(
                                 st_ev.resolving_generation.load(Ordering::SeqCst),
@@ -3946,7 +4154,7 @@ pub fn run() {
                                                 paused: !s.wants_playback,
                                                 url,
                                                 proxy: mpv_proxy_arg(&cfg.proxies.vk),
-                                                user_agent: Some(vkmusic::VK_UA.to_owned()),
+                                                user_agent: Some(vkmusic::user_agent(&vkmusic::current_token(&token).await).to_owned()),
                                             });
                                             continue;
                                         }
@@ -4282,6 +4490,8 @@ pub fn run() {
             get_home,
             search_all,
             search_all_detailed,
+            get_related_tracks,
+            get_artist_tracks,
             get_all_playlists,
             add_custom_yt_playlist,
             remove_custom_yt_playlist,
@@ -4334,6 +4544,22 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_os = "android"))]
+    #[test]
+    fn auth_profiles_are_isolated_private_and_removed_on_drop() {
+        let first = super::create_auth_directory("test", 1).unwrap();
+        let second = super::create_auth_directory("test", 1).unwrap();
+        assert_ne!(first, second);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&first).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        std::fs::write(first.join("test-cookie"), "synthetic").unwrap();
+        drop(super::AuthDirectory(first.clone()));
+        drop(super::AuthDirectory(second.clone()));
+        assert!(!first.exists() && !second.exists());
+    }
+
     use super::*;
     use crate::models::{ProxyConfig, ProxyMode};
 

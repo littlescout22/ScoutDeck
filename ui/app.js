@@ -99,6 +99,7 @@ const EQ_PRESETS = [
 let currentView = 'home';
 let activeRenderSeq = 0;
 let searchFilter = 'all';
+let searchArtistMode = false;
 let homeCache = null;
 let lastSearchResults = [];
 let playerSnapshot = null;
@@ -106,11 +107,36 @@ let appConfig = null;
 let isSeeking = false;
 
 function showToast(msg) {
+  msg = String(msg);
+  let action = null;
+  if (msg.includes('YT_UNAVAILABLE:')) {
+    msg = msg.slice(msg.indexOf('YT_UNAVAILABLE:') + 'YT_UNAVAILABLE:'.length).trim();
+    const track = playerSnapshot?.current_track;
+    if (track) {
+      const query = [track.artist, track.title].filter(Boolean).join(' ');
+      action = { label: 'Найти другую версию', run: () => {
+        searchInput.value = query;
+        syncSearchClearBtn();
+        switchView('search');
+      }};
+    }
+  } else if (msg.includes('YT_LOGIN_REQUIRED:')) {
+    msg = msg.slice(msg.indexOf('YT_LOGIN_REQUIRED:') + 'YT_LOGIN_REQUIRED:'.length).trim();
+    action = { label: 'Настройки YouTube', run: () => switchView('settings') };
+  }
   const t = document.getElementById('toast');
   t.textContent = msg;
+  if (action) {
+    const button = document.createElement('button');
+    button.className = 'secondary-btn';
+    button.style.marginLeft = '12px';
+    button.textContent = action.label;
+    button.onclick = () => { t.classList.add('hidden'); action.run(); };
+    t.appendChild(button);
+  }
   t.classList.remove('hidden');
   clearTimeout(showToast._timer);
-  showToast._timer = setTimeout(() => t.classList.add('hidden'), 2600);
+  showToast._timer = setTimeout(() => t.classList.add('hidden'), action ? 15000 : 2600);
 }
 
 function fmtTime(sec) {
@@ -309,6 +335,13 @@ function bindTrackClicks(container, tracks, playlistObj = null, playTracks = tra
       save.innerHTML = document.querySelector('#btn-deck-save-yt svg')?.outerHTML || '＋';
       row.querySelector('.rec-cover-wrap')?.append(save);
     }
+    row.addEventListener('contextmenu', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const idx = Number(row.dataset.idx);
+      const track = tracks[idx];
+      if (track) openTrackActionSheet(track);
+    });
     row.addEventListener('click', async (e) => {
       if (
         e.target.closest('.track-like-btn') ||
@@ -482,6 +515,8 @@ function openTrackActionSheet(track) {
       </div>
       <span class="source-badge tactical ${track.source === 'vk' ? 'vk' : 'yt'}">${track.source === 'vk' ? 'VK' : 'YT'}</span>
     </div>
+    <button type="button" class="track-sheet-btn" data-act="related">Найти похожие треки</button>
+    <button type="button" class="track-sheet-btn" data-act="artist">Перейти к артисту (${esc(track.artist)})</button>
     <button type="button" class="track-sheet-btn" data-act="next">Играть следующим</button>
     <button type="button" class="track-sheet-btn" data-act="enqueue">Добавить в конец очереди</button>
     <button type="button" class="track-sheet-btn" data-act="cache">${isCached ? 'Удалить из оффлайн-кэша' : 'Сохранить оффлайн (Opus)'}</button>
@@ -491,6 +526,37 @@ function openTrackActionSheet(track) {
     <button type="button" class="secondary-btn" data-act="close" style="width:100%;margin-top:6px;">Закрыть</button>
   `;
   trackActionSheet.querySelector('[data-act="close"]')?.addEventListener('click', closeMobileSheets);
+  trackActionSheet.querySelector('[data-act="related"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    contentEl.innerHTML = `<div class="section-header"><h2>Ищем похожие на «${esc(track.title)}»...</h2></div>`;
+    try {
+      const tracks = await invoke('get_related_tracks', { track, limit: 35 });
+      if (!tracks || tracks.length === 0) {
+        showToast('Похожие треки не найдены');
+        renderHome();
+        return;
+      }
+      renderPlaylistView(tracks, `Похожие на: ${track.title}`, { showFilter: false });
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
+  trackActionSheet.querySelector('[data-act="artist"]')?.addEventListener('click', async () => {
+    closeMobileSheets();
+    const artistName = track.artist || '';
+    contentEl.innerHTML = `<div class="section-header"><h2>Загружаем «${esc(artistName)}»...</h2></div>`;
+    try {
+      const tracks = await invoke('get_artist_tracks', { artistName });
+      if (!tracks || tracks.length === 0) {
+        showToast('Треки артиста не найдены');
+        renderHome();
+        return;
+      }
+      renderPlaylistView(tracks, `Артист: ${artistName}`, { showFilter: false });
+    } catch (err) {
+      showToast('Ошибка: ' + err);
+    }
+  });
   trackActionSheet.querySelector('[data-act="next"]')?.addEventListener('click', async () => {
     closeMobileSheets();
     try {
@@ -1356,10 +1422,27 @@ async function renderSearch() {
   }
   pushSearchHistory(q);
   contentEl.innerHTML = `<div class="section-header"><h2>Поиск «${esc(q)}»...</h2></div>`;
-  const detailed = await invoke('search_all_detailed', { query: q, source: searchFilter });
+  let detailed;
+  if (searchArtistMode) {
+    try {
+      const artistTracks = await invoke('get_artist_tracks', { artistName: q });
+      detailed = {
+        tracks: artistTracks || [],
+        vk_count: (artistTracks || []).filter((t) => t.source === 'vk').length,
+        yt_count: (artistTracks || []).filter((t) => t.source === 'yt').length,
+        vk_error: null,
+        yt_error: null,
+      };
+    } catch (err) {
+      detailed = { tracks: [], vk_count: 0, yt_count: 0, vk_error: null, yt_error: String(err) };
+    }
+  } else {
+    detailed = await invoke('search_all_detailed', { query: q, source: searchFilter });
+  }
   if (renderId !== activeRenderSeq) return;
   lastSearchResults = detailed.tracks || [];
 
+  const artistToggleHtml = `<button id="btn-search-artist-mode" type="button" class="pill-action-btn ${searchArtistMode ? 'active' : ''}" style="margin-left:10px;padding:4px 10px;font-size:11.5px;">По артисту</button>`;
   const statusParts = [];
   if (searchFilter === 'all' || searchFilter === 'vk') {
     statusParts.push(detailed.vk_error ? `VK: ошибка` : `VK: ${detailed.vk_count}`);
@@ -1377,19 +1460,27 @@ async function renderSearch() {
       <div class="section-header">
         <div>
           <h2>Результаты: ${esc(q)}</h2>
-          <p class="section-sub">${esc(statusParts.join(' · '))}</p>
+          <p class="section-sub">${esc(statusParts.join(' · '))} ${artistToggleHtml}</p>
         </div>
       </div>
       ${warningHtml}
       <div class="card" style="margin-top:10px;">
         <p class="section-sub">Ничего не найдено. Попробуйте другой запрос или переключите источник (Все / VK / YouTube).</p>
       </div>`;
+    document.getElementById('btn-search-artist-mode')?.addEventListener('click', () => {
+      searchArtistMode = !searchArtistMode;
+      renderSearch();
+    });
     return;
   }
 
   renderPlaylistView(lastSearchResults, `Результаты: ${q}`, {
     showFilter: false,
-    prefixHtml: `${warningHtml}<div class="search-status-row">${esc(statusParts.join(' · '))}</div>`
+    prefixHtml: `${warningHtml}<div class="search-status-row">${esc(statusParts.join(' · '))}${artistToggleHtml}</div>`
+  });
+  document.getElementById('btn-search-artist-mode')?.addEventListener('click', () => {
+    searchArtistMode = !searchArtistMode;
+    renderSearch();
   });
 }
 
@@ -1397,8 +1488,17 @@ async function renderLibrary(force = false) {
   const renderId = ++activeRenderSeq;
   contentEl.innerHTML = `<div class="section-header"><h2>Загрузка...</h2></div>`;
   if (!homeCache || force) {
-    homeCache = await invoke('get_home');
-    if (renderId !== activeRenderSeq) return;
+    try {
+      const loaded = await invoke('get_home');
+      if (renderId !== activeRenderSeq) return;
+      homeCache = loaded;
+    } catch (error) {
+      if (renderId !== activeRenderSeq) return;
+      contentEl.innerHTML = `<div class="card pl-empty"><h3>Не удалось загрузить медиатеку</h3><p class="section-sub">${esc(String(error))}</p><div class="library-error-actions"><button id="library-retry" class="primary-btn">Повторить</button><button id="library-settings" class="secondary-btn">Настройки подключения</button></div></div>`;
+      document.getElementById('library-retry').onclick = () => renderLibrary(true);
+      document.getElementById('library-settings').onclick = () => switchView('settings');
+      return;
+    }
   }
   updateAuthChips(homeCache.vk_logged_in, homeCache.yt_logged_in);
 
@@ -2580,6 +2680,10 @@ async function renderSettings() {
           </label>
           ${isLinuxDesktop ? `
           <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
+            <input id="cfg-audio-focus" type="checkbox" ${appConfig.pause_on_external_audio !== false ? 'checked' : ''} />
+            <span>Приостанавливать при звуке или записи в других приложениях</span>
+          </label>
+          <label style="display:flex; align-items:center; gap:10px; font-size:13.5px; cursor:pointer;">
             <input id="cfg-tray" type="checkbox" ${appConfig.minimize_to_tray ? 'checked' : ''} />
             <span>Сворачивать в системный трей при закрытии</span>
           </label>` : ''}
@@ -2686,6 +2790,7 @@ async function renderSettings() {
         yt: { mode: ytMode, url: ytUrlInput.value.trim() },
         vk: { mode: vkMode, url: vkUrlInput.value.trim() }
       },
+      pause_on_external_audio: document.getElementById('cfg-audio-focus')?.checked ?? appConfig.pause_on_external_audio ?? true,
       minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? appConfig.minimize_to_tray ?? false,
       autostart: document.getElementById('cfg-autostart')?.checked ?? appConfig.autostart ?? false
     };
@@ -2726,7 +2831,7 @@ async function renderSettings() {
     showToast(e.target.checked ? 'Глобальные хоткеи KDE включены' : 'Глобальные хоткеи KDE отключены');
   });
 
-  ['cfg-notify', 'cfg-game-mode', 'cfg-spin', 'cfg-norm', 'cfg-tray', 'cfg-cache-tracks'].forEach((id) => {
+  ['cfg-notify', 'cfg-audio-focus', 'cfg-game-mode', 'cfg-spin', 'cfg-norm', 'cfg-tray', 'cfg-cache-tracks'].forEach((id) => {
     document.getElementById(id)?.addEventListener('change', persistSettingsNow);
   });
 
@@ -2881,16 +2986,18 @@ async function renderSettings() {
   });
 
   document.getElementById('set-vk-login')?.addEventListener('click', openVkModal);
-  document.getElementById('set-vk-logout')?.addEventListener('click', async () => {
-    await invoke('logout_vk');
-    homeCache = null;
-    renderSettings();
+  document.getElementById('set-vk-logout')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await invoke('logout_vk'); }
+    catch (error) { showToast('Не удалось выйти: ' + String(error)); button.disabled = false; }
   });
   document.getElementById('set-yt-login')?.addEventListener('click', openYtModal);
-  document.getElementById('set-yt-logout')?.addEventListener('click', async () => {
-    await invoke('logout_yt');
-    homeCache = null;
-    renderSettings();
+  document.getElementById('set-yt-logout')?.addEventListener('click', async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try { await invoke('logout_yt'); }
+    catch (error) { showToast('Не удалось выйти: ' + String(error)); button.disabled = false; }
   });
 
   document.getElementById('cfg-save').addEventListener('click', async () => {
@@ -2909,6 +3016,7 @@ async function renderSettings() {
         yt: { mode: ytMode, url: ytUrlInput.value.trim() },
         vk: { mode: vkMode, url: vkUrlInput.value.trim() }
       },
+      pause_on_external_audio: document.getElementById('cfg-audio-focus')?.checked ?? appConfig.pause_on_external_audio ?? true,
       minimize_to_tray: document.getElementById('cfg-tray')?.checked ?? appConfig.minimize_to_tray ?? false
     };
     try {
@@ -3937,12 +4045,16 @@ const deckOptionsPopover = document.getElementById('deck-options-popover');
 const optSpinVinyl = document.getElementById('opt-spin-vinyl');
 const optNormalize = document.getElementById('opt-normalize');
 const optCacheTracks = document.getElementById('opt-cache-tracks');
+const optAudioFocus = document.getElementById('opt-audio-focus');
+const optAudioFocusRow = document.getElementById('opt-audio-focus-row');
 
 function syncDeckOptionsUI() {
   if (!appConfig) return;
   if (optSpinVinyl) optSpinVinyl.checked = appConfig.spin_vinyl !== false;
   if (optNormalize) optNormalize.checked = Boolean(appConfig.normalize_audio);
   if (optCacheTracks) optCacheTracks.checked = appConfig.cache_tracks === true;
+  if (optAudioFocusRow) optAudioFocusRow.classList.toggle('hidden', !isLinuxDesktop);
+  if (optAudioFocus) optAudioFocus.checked = appConfig.pause_on_external_audio !== false;
   syncDeckModeButtons();
 }
 
@@ -4019,6 +4131,10 @@ async function saveDeckOptionPatch(patch) {
 optSpinVinyl?.addEventListener('change', () => saveDeckOptionPatch({ spin_vinyl: optSpinVinyl.checked }));
 optNormalize?.addEventListener('change', () => saveDeckOptionPatch({ normalize_audio: optNormalize.checked }));
 optCacheTracks?.addEventListener('change', () => saveDeckOptionPatch({ cache_tracks: optCacheTracks.checked }));
+optAudioFocus?.addEventListener('change', async () => {
+  await saveDeckOptionPatch({ pause_on_external_audio: optAudioFocus.checked });
+  showToast(optAudioFocus.checked ? 'Пауза при чужом звуке включена' : 'Пауза при чужом звуке отключена');
+});
 
 document.querySelectorAll('[data-deck-sleep]').forEach((btn) => {
   btn.addEventListener('click', async () => {
@@ -4263,6 +4379,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 listen('player-state', (e) => applySnapshot(e.payload));
+listen('audio-effect-error', (e) => showToast(String(e.payload)));
 listen('player-error', (e) => {
   const msg = e.payload?.message || e.payload || 'Не удалось воспроизвести трек';
   showToast('Ошибка потока: ' + msg);
@@ -4312,6 +4429,11 @@ listen('player-pos', (e) => {
     stopLyricsRaf();
   }
 });
+listen('library-changed', () => {
+  homeCache = null;
+  if (currentView === 'library') renderLibrary(true).catch(error => showToast(String(error)));
+});
+listen('auth-error', (e) => showToast(String(e.payload)));
 listen('vk-auth-changed', (e) => {
   homeCache = null;
   updateAuthChips(Boolean(e.payload), undefined);

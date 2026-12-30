@@ -335,15 +335,14 @@ pub fn mood_search_queries(mood: &str, seed_artists: &[String]) -> Vec<String> {
         let a = artist.trim();
         if !a.is_empty() {
             if mood == "mix" || mood.is_empty() {
-                queries.push(format!("{a} similar songs"));
+                queries.push(format!("{a} radio"));
             } else {
                 queries.push(format!("{a} {mood_tag}"));
             }
         }
     }
-    queries.push(format!("{mood_tag} playlist"));
-    if queries.len() < 2 {
-        queries.push(format!("new {mood_tag} 2025"));
+    if queries.is_empty() {
+        queries.push(mood_tag.to_string());
     }
     queries.truncate(3);
     queries

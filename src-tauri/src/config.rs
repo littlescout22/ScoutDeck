@@ -3,6 +3,9 @@ use reqwest::{Client, ClientBuilder, Proxy};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
@@ -51,14 +54,33 @@ pub fn load_config() -> AppConfig {
     AppConfig::default()
 }
 
+static CONFIG_WRITE_ID: AtomicU64 = AtomicU64::new(0);
+
+fn write_private_config(path: &Path, data: &[u8]) -> anyhow::Result<()> {
+    let parent = path.parent().ok_or_else(|| anyhow::anyhow!("Нет каталога настроек"))?;
+    fs::create_dir_all(parent)?;
+    let id = CONFIG_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+    let tmp = parent.join(format!(".config-{}-{id}.tmp", std::process::id()));
+    let result = (|| -> anyhow::Result<()> {
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)] {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)?;
+        Ok(())
+    })();
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
+}
+
 pub fn save_config(cfg: &AppConfig) -> anyhow::Result<()> {
-    let path = config_path();
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let json = serde_json::to_string_pretty(cfg)?;
-    fs::write(path, json)?;
-    Ok(())
+    write_private_config(&config_path(), &serde_json::to_vec_pretty(cfg)?)
 }
 
 pub fn load_session() -> LastSession {
@@ -229,4 +251,36 @@ pub fn resolve_tool_bin(name: &str) -> String {
     }
 
     name.to_string()
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+    fn test_dir() -> PathBuf {
+        let id = CONFIG_WRITE_ID.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("scout-config-test-{}-{id}", std::process::id()));
+        fs::create_dir_all(&path).unwrap(); path
+    }
+    #[test]
+    fn replacement_is_complete_and_private() {
+        let dir = test_dir(); let path = dir.join("config.json");
+        fs::write(&path, b"old content").unwrap();
+        write_private_config(&path, br#"{"test":true}"#).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), br#"{"test":true}"#);
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn failed_commit_preserves_target_and_removes_temporary_file() {
+        let dir = test_dir(); let path = dir.join("config.json");
+        fs::create_dir(&path).unwrap(); fs::write(path.join("keep"), b"original").unwrap();
+        assert!(write_private_config(&path, b"new data").is_err());
+        assert_eq!(fs::read(path.join("keep")).unwrap(), b"original");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

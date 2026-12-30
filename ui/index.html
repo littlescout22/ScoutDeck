@@ -290,6 +290,10 @@
           <span>Авто-кэш (Opus)</span>
           <input id="opt-cache-tracks" type="checkbox" />
         </label>
+        <label class="deck-opt-row" id="opt-audio-focus-row">
+          <span>Пауза при чужом звуке</span>
+          <input id="opt-audio-focus" type="checkbox" checked />
+        </label>
         <div class="deck-opt-row" style="margin-top:2px;">
           <span>Таймер сна</span>
           <div style="display:flex; gap:4px;">
@@ -422,7 +426,7 @@
   <div id="mobile-sheet-backdrop" class="mobile-sheet-backdrop hidden"></div>
   <div id="track-action-sheet" class="track-action-sheet hidden" role="dialog" aria-modal="true" aria-label="Действия с треком"></div>
 
-  <div id="toast" class="toast hidden"></div>
+  <div id="toast" class="toast hidden" role="status" aria-live="polite" aria-atomic="true"></div>
 
   <script src="app.js"></script>
 </body>

@@ -169,6 +169,23 @@
   background: rgba(255, 255, 255, 0.08);
 }
 
+@media (min-width: 769px) {
+  .track-action-sheet {
+    left: 50%;
+    right: auto;
+    bottom: 50%;
+    transform: translate(-50%, 50%);
+    width: min(400px, calc(100vw - 32px));
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 16px;
+    padding: 16px;
+    box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+  }
+  .track-sheet-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+  }
+}
+
 /* ============================================================================
    ISOLATED MOBILE SHELL (Android App + Narrow Mobile Viewports <= 768px)
    Obsidian Velvet + Tactical Source Tags (Zero Desktop Theme Bleed-Through)
